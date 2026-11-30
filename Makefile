@@ -1,33 +1,39 @@
-.PHONY: help install egg-herbie nightly index start-server deploy coverage
+.PHONY: help install clean clean-herbie egg-herbie nightly index start-server deploy coverage
 
 help:
 	@echo "Type 'make install' to install Herbie"
 	@echo "Then type 'racket -l herbie web' to run it."
 
-install: clean egg-herbie egglog-herbie update
+# A no-setup uninstall leaves Herbie's launcher in the info cache until setup.
+install: NO_SETUP = --no-setup
+install: FORCE_STALE_LAUNCHER = --force
+install: clean-herbie egg-herbie egglog-herbie update
+	raco setup --pkgs $$(racket infra/herbie-setup-packages.rkt)
 
-clean:
-	raco pkg remove --force --no-docs herbie && echo "Uninstalled old herbie" || :
+clean: clean-herbie
 	raco pkg remove --force --no-docs egg-herbie && echo "Uninstalled old egg-herbie" || :
 	raco pkg remove --force --no-docs egg-herbie-linux && echo "Uninstalled old egg-herbie" || :
 	raco pkg remove --force --no-docs egg-herbie-windows && echo "Uninstalled old egg-herbie" || :
 	raco pkg remove --force --no-docs egg-herbie-osx && echo "Uninstalled old egg-herbie" || :
 	raco pkg remove --force --no-docs egg-herbie-macosm1 && echo "Uninstalled old egg-herbie" || :
 
+clean-herbie:
+	raco pkg remove --force --no-docs $(NO_SETUP) herbie && echo "Uninstalled old herbie" || :
+
 update:
-	raco pkg install --update-deps --no-docs --auto --name herbie src/
-	raco pkg update --auto rival
-	raco pkg update --auto rival3
-	raco pkg update --name herbie --deps search-auto src/
+	raco pkg install --update-deps --no-docs --auto $(FORCE_STALE_LAUNCHER) $(NO_SETUP) --name herbie src/
+	raco pkg update --auto $(NO_SETUP) rival
+	raco pkg update --auto $(NO_SETUP) rival3
+	raco pkg update --name herbie --deps search-auto $(NO_SETUP) src/
 
 egg-herbie:
 	cargo build --release --manifest-path=egg-herbie/Cargo.toml
-	raco pkg remove --force --no-docs egg-herbie && echo "Warning: uninstalling egg-herbie and reinstalling local version" || :
-	raco pkg remove --force --no-docs egg-herbie-linux && echo "Warning: uninstalling egg-herbie and reinstalling local version" || :
-	raco pkg remove --force --no-docs egg-herbie-windows && echo "Warning: uninstalling egg-herbie and reinstalling local version" || :
-	raco pkg remove --force --no-docs egg-herbie-osx && echo "Warning: uninstalling egg-herbie and reinstalling local version" || :
-	raco pkg remove --force --no-docs egg-herbie-macosm1 && echo "Warning: uninstalling egg-herbie and reinstalling local version" || :
-	raco pkg install ./egg-herbie
+	raco pkg remove --force --no-docs $(NO_SETUP) egg-herbie && echo "Warning: uninstalling egg-herbie and reinstalling local version" || :
+	raco pkg remove --force --no-docs $(NO_SETUP) egg-herbie-linux && echo "Warning: uninstalling egg-herbie and reinstalling local version" || :
+	raco pkg remove --force --no-docs $(NO_SETUP) egg-herbie-windows && echo "Warning: uninstalling egg-herbie and reinstalling local version" || :
+	raco pkg remove --force --no-docs $(NO_SETUP) egg-herbie-osx && echo "Warning: uninstalling egg-herbie and reinstalling local version" || :
+	raco pkg remove --force --no-docs $(NO_SETUP) egg-herbie-macosm1 && echo "Warning: uninstalling egg-herbie and reinstalling local version" || :
+	raco pkg install $(NO_SETUP) ./egg-herbie
 
 egglog-herbie:
 # Keep egglog's release artifacts in the user cache for fast rebuilds.
