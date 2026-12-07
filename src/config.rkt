@@ -24,10 +24,7 @@
         [rules . (numerics special bools branches)]))
 
 (define debug-flags
-  #hash([generate . (egglog)]
-        [reduce . (dag-cost)]
-        [dump . (egg rival egglog trace intermediates)]
-        [setup . (rival2)]))
+  #hash([generate . (egglog)] [reduce . (dag-cost)] [dump . (egg rival egglog trace intermediates)]))
 
 (define all-flags (hash-union default-flags deprecated-flags debug-flags #:combine set-union))
 

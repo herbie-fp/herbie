@@ -7,30 +7,14 @@
 
 #lang racket
 
-(require math/bigfloat
-         (prefix-in r2: rival)
-         (prefix-in r3: rival3))
+(require rival)
 
 (require "../config.rkt"
          "../core/arrays.rkt"
          "../utils/errors.rkt"
-         "../syntax/float.rkt"
          "../utils/timeline.rkt"
          "../syntax/types.rkt"
          "../syntax/block.rkt")
-
-(define (use-rival3?)
-  (not (flag-set? 'setup 'rival2)))
-
-(struct rival-backend (rival3? compile apply analyze profile))
-
-(define rival2-backend
-  (rival-backend #f r2:rival-compile r2:rival-apply r2:rival-analyze-with-hints r2:rival-profile))
-(define rival3-backend
-  (rival-backend #t r3:rival-compile r3:rival-apply/f64 r3:rival-analyze-with-hints r3:rival-profile))
-
-(define (select-rival-backend)
-  (if (use-rival3?) rival3-backend rival2-backend))
 
 (define (repr->disc-type repr)
   (cond
@@ -41,55 +25,15 @@
 
 (define (repr->disc-convert repr)
   (if (eq? repr <bool>)
-      (r3:discretization-convert r3:boolean-discretization)
+      (discretization-convert boolean-discretization)
       (representation-bf->repr repr)))
 
-(define (make-discretizations reprs backend)
-  (cond
-    [(rival-backend-rival3? backend)
-     ;; Rival 3 requires that all discretizations share the target precision for now
-     (define target (apply max (map representation-total-bits reprs)))
-     (cons (struct-copy r3:discretization r3:boolean-discretization [target target])
-           (for/list ([repr (in-list reprs)])
-             (r3:discretization (repr->disc-type repr) target (repr->disc-convert repr))))]
-    [else
-     (cons r2:boolean-discretization
-           (for/list ([repr (in-list reprs)])
-             (define error-bits (repr-error repr))
-             (r2:discretization (representation-total-bits repr)
-                                (representation-bf->repr repr)
-                                (lambda (x y)
-                                  (define bits (error-bits x y))
-                                  (cond
-                                    [(zero? bits) 0]
-                                    [(= bits 1.0) 1]
-                                    [else 2])))))]))
-
-(define (exn:rival:invalid? e)
-  (or (r2:exn:rival:invalid? e) (r3:exn:rival:invalid? e)))
-
-(define (exn:rival:unsamplable? e)
-  (or (r2:exn:rival:unsamplable? e) (r3:exn:rival:unsamplable? e)))
-
-(struct herbie-ival (lo hi) #:transparent)
-
-(define (ival? x)
-  (or (herbie-ival? x) (r2:ival? x) (r3:ival? x)))
-
-(define (ival lo hi)
-  (herbie-ival lo hi))
-
-(define (ival-lo iv)
-  (cond
-    [(herbie-ival? iv) (herbie-ival-lo iv)]
-    [(r3:ival? iv) (r3:ival-lo iv)]
-    [else (r2:ival-lo iv)]))
-
-(define (ival-hi iv)
-  (cond
-    [(herbie-ival? iv) (herbie-ival-hi iv)]
-    [(r3:ival? iv) (r3:ival-hi iv)]
-    [else (r2:ival-hi iv)]))
+;; Rival requires that all discretizations share the target precision for now
+(define (make-discretizations reprs)
+  (define target (apply max (map representation-total-bits reprs)))
+  (cons (struct-copy discretization boolean-discretization [target target])
+        (for/list ([repr (in-list reprs)])
+          (discretization (repr->disc-type repr) target (repr->disc-convert repr)))))
 
 (provide (struct-out real-compiler)
          ival
@@ -114,13 +58,11 @@
       1))
 
 ;; Herbie's wrapper around the Rival machine abstraction.
-;; Cache its backend because setup flags can differ between runs.
 (struct real-compiler
-        (pre vars var-reprs exprs reprs machine dump-file assemble-point assemble-output backend))
+        (pre vars var-reprs exprs reprs machine dump-file assemble-point assemble-output))
 
 ;; Creates a Rival machine.
 (define (make-real-compiler block vs output-reprs #:pre [pre '(TRUE)])
-  (define backend (select-rival-backend))
   (define specs (map (block-exprs block) vs))
   (define ctxs
     (for/list ([repr (in-list output-reprs)])
@@ -131,14 +73,13 @@
 
   ; create the machine
   (define exprs (cons `(assert ,pre*) specs*))
-  (define discs (make-discretizations flattened-reprs backend))
+  (define discs (make-discretizations flattened-reprs))
   (define machine
-    (parameterize ([r2:*rival-max-precision* (*max-mpfr-prec*)]
-                   [r3:*rival-max-precision* (*max-mpfr-prec*)])
-      ((rival-backend-compile backend) exprs vars discs)))
+    (parameterize ([*rival-max-precision* (*max-mpfr-prec*)])
+      (rival-compile exprs vars discs)))
   (timeline-push! 'compiler
                   (apply + 1 (expr-size pre*) (map expr-size specs*))
-                  (+ (length vars) ((rival-backend-profile backend) machine 'instructions)))
+                  (+ (length vars) (rival-profile machine 'instructions)))
 
   (define dump-file
     (cond
@@ -167,8 +108,7 @@
                  machine
                  dump-file
                  assemble-point
-                 assemble-output
-                 backend))
+                 assemble-output))
 
 (define (value->readable-string x)
   (match x
@@ -177,15 +117,8 @@
 
 ;; Runs a Rival machine on an input point.
 (define (real-apply compiler pt [hint #f])
-  (match-define (real-compiler _ vars var-reprs _ _ machine dump-file _ _ backend) compiler)
+  (match-define (real-compiler _ vars _ _ _ machine dump-file _ _) compiler)
   (define start (current-inexact-milliseconds))
-  (define pt*
-    (if (rival-backend-rival3? backend)
-        pt
-        (for/vector #:length (vector-length vars)
-                    ([val (in-vector pt)]
-                     [repr (in-vector var-reprs)])
-          ((representation-repr->bf repr) val))))
   (when dump-file
     (define args (map value->readable-string (vector->list pt)))
     (fprintf dump-file "(eval f ~a)\n" (string-join args " "))
@@ -193,16 +126,14 @@
   (define-values (status value)
     (with-handlers ([exn:rival:invalid? (lambda (e) (values 'invalid #f))]
                     [exn:rival:unsamplable? (lambda (e) (values 'exit #f))])
-      (parameterize ([r2:*rival-max-iterations* 5]
-                     [r3:*rival-max-iterations* 5])
+      (parameterize ([*rival-max-iterations* 5])
         (define value
-          (rest (vector->list
-                 ((rival-backend-apply backend) machine pt* hint)))) ; rest = drop precondition
+          (rest (vector->list (rival-apply/f64 machine pt hint)))) ; rest = drop precondition
         (values 'valid value))))
   (when dump-file
     (fprintf dump-file "(check-answer ~a)\n" (string-join (map ~a (cons status (or value '()))) " "))
     (flush-output dump-file))
-  (when (> ((rival-backend-profile backend) machine 'bumps) 0)
+  (when (> (rival-profile machine 'bumps) 0)
     (warn 'ground-truth
           "Could not converge on a ground truth"
           #:extra (for/list ([var (in-vector vars)]
@@ -210,7 +141,7 @@
                     (format "~a = ~a" var val))))
   (timeline-push!/unsafe 'outcomes
                          (- (current-inexact-milliseconds) start)
-                         ((rival-backend-profile backend) machine 'iterations)
+                         (rival-profile machine 'iterations)
                          (symbol->string status)
                          1)
   (values status value))
@@ -219,14 +150,7 @@
 ;; for the given inputs range. The result is an interval representing
 ;; how certain the result is: no, maybe, yes.
 (define (real-compiler-analyze compiler input-ranges [hint #f])
-  (define backend (real-compiler-backend compiler))
-  (define rect*
-    (for/vector #:length (vector-length input-ranges)
-                ([iv (in-vector input-ranges)])
-      (if (rival-backend-rival3? backend)
-          (r3:ival (ival-lo iv) (ival-hi iv))
-          (r2:ival (ival-lo iv) (ival-hi iv)))))
-  ((rival-backend-analyze backend) (real-compiler-machine compiler) rect* hint))
+  (rival-analyze-with-hints (real-compiler-machine compiler) input-ranges hint))
 
 (module+ test
   (require rackunit)
