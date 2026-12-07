@@ -97,7 +97,6 @@
   (define outsides
     (for/list ([cover (in-list covers)])
       `(not ,(cover-condition cover))))
-  ;; Rival 2 only supports binary `and`
   (for/fold ([constraint (first outsides)]) ([outside (in-list (rest outsides))])
     `(and ,constraint ,outside)))
 

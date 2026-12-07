@@ -17,7 +17,6 @@ clean:
 update:
 	raco pkg install --update-deps --no-docs --auto --name herbie src/
 	raco pkg update --auto rival
-	raco pkg update --auto rival3
 	raco pkg update --name herbie --deps search-auto src/
 
 egg-herbie:
