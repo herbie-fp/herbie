@@ -70,21 +70,29 @@
      (lambda (x y)
        (if (and (= x y) (infinite? x))
            x
-           (let* ([difference (- x y)]
-                  [correction (fllog1p (flexp (- (abs difference))))])
-             (flsingle (+ (max x y) correction)))))
+           (let* ([lo (min x y)]
+                  [hi (max x y)]
+                  [difference (flsingle (- lo hi))]
+                  [exponential (flsingle (flexp difference))]
+                  [correction (flsingle (fllog1p exponential))])
+             (flsingle (+ correction hi)))))
      #:cost 121
      #:fpcore (logaddexp x y)]
     [logaddexp2.f32
      #:spec (log2 (+ (exp2 x) (exp2 y)))
      #:impl
-     (lambda (x y)
-       (if (and (= x y) (infinite? x))
-           x
-           (let* ([difference (- x y)]
-                  [log-term (fllog1p (flexp2 (- (abs difference))))]
-                  [correction (/ log-term (log 2))])
-             (flsingle (+ (max x y) correction)))))
+     (let ([inv-log-2 (flsingle (/ 1.0 (log 2)))])
+       (lambda (x y)
+         (if (and (= x y) (infinite? x))
+             x
+             (let* ([lo (min x y)]
+                    [hi (max x y)])
+               (if (infinite? hi)
+                   hi
+                   (let* ([difference (flsingle (- lo hi))]
+                          [exponential (flsingle (flexp2 difference))]
+                          [log-term (flsingle (fllog1p exponential))])
+                     (flsingle (flfma log-term inv-log-2 hi))))))))
      #:cost 90.25
      #:fpcore (logaddexp2 x y)])
 
@@ -142,18 +150,19 @@
      (lambda (x)
        (if (= x 0)
            1.0
-           (let ([product (flsingle (* pi x))])
-             (flsingle (/ (flsingle (flsinpix x)) product)))))
+           (let* ([product (flsingle (* (flsingle pi) x))]
+                  [sine (flsingle (sin product))])
+             (flsingle (/ sine product)))))
      #:cost 189.5
      #:fpcore (sinc x)]
     [sigmoid.f32
      #:spec (/ 1 (+ 1 (exp (neg x))))
      #:impl
      (lambda (x)
-       (if (< x 0)
-           (let ([exponential (flsingle (flexp x))])
-             (flsingle (/ exponential (flsingle (+ 1.0 exponential)))))
-           (flsingle (/ 1.0 (flsingle (+ 1.0 (flsingle (flexp (- x)))))))))
+       (let* ([negative-x (flsingle (- x))]
+              [exponential (flsingle (flexp negative-x))]
+              [denominator (flsingle (+ 1.0 exponential))])
+         (flsingle (/ 1.0 denominator))))
      #:cost 24.25
      #:fpcore (sigmoid x)]
     [sign.f32
@@ -301,17 +310,14 @@
        (if (= x 0)
            1.0
            (let ([product (* pi x)])
-             (/ (flsinpix x) product))))
+             (/ (sin product) product))))
      #:cost 199.5
      #:fpcore (sinc x)]
     [sigmoid.f64
      #:spec (/ 1 (+ 1 (exp (neg x))))
      #:impl
      (lambda (x)
-       (if (< x 0)
-           (let ([exponential (flexp x)])
-             (/ exponential (+ 1.0 exponential)))
-           (/ 1.0 (+ 1.0 (flexp (- x))))))
+       (/ 1.0 (+ 1.0 (flexp (- x)))))
      #:cost 67.75
      #:fpcore (sigmoid x)]
     [sign.f64
