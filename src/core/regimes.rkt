@@ -1,8 +1,8 @@
 #lang racket
 
 ;;;; Module principles
-;; - The core of this file is infer-option and infer-option-prefixes.
-;;   Both are extremely performance-sensitive.
+;; - The core of this file is infer-option.
+;;   It is extremely performance-sensitive.
 ;; - Therefore almost everything is vector-based with few copies.
 ;; - Everything else is overhead and should be minimized.
 
@@ -38,71 +38,61 @@
      (fprintf port "#<option ~a>" (option-split-indices opt)))])
 
 ;; CONSIDER: move initial-v and the "branch-vs" computation into caller.
-(define (pareto-regimes block sorted initial-v pcontext spec-block)
+(define (pareto-regimes block sorted expr-cost initial-v pcontext spec-block)
   (timeline-event! 'regimes)
-  (define alts-vec (list->vector sorted))
-  (define alt-count (vector-length alts-vec))
+  (define alt-count (length sorted))
+  (define costs (list->vector (map (compose expr-cost alt-expr) sorted)))
   (define err-cols (block-errors block (map alt-expr sorted) pcontext))
   (define errors (transpose-errors err-cols))
   (define (real-v? v)
     (define repr (block-repr-of v))
     (and (get-fpcore-impl 'if '() (list (get-representation 'bool) repr repr))
          (get-fpcore-impl '<= '() (list repr repr))))
-  (define var-vs (map (curry block-add! block) (block-vars block)))
+  ;; Cheapest test first, so each point order keeps its cheapest expression.
   (define branch-vs
-    (filter real-v?
-            (if (flag-set? 'reduce 'branch-expressions)
-                (block-reachable block (cons initial-v (map alt-expr sorted)))
-                var-vs)))
+    (sort (filter real-v?
+                  (if (flag-set? 'reduce 'branch-expressions)
+                      (block-reachable block (cons initial-v (map alt-expr sorted)))
+                      (map (curry block-add! block) (block-vars block))))
+          <
+          #:key (lambda (v) ((branch-cost-proc v (expr-cost v)) 0 0))
+          #:cache-keys? #t))
   (define v-vals (block-eval block branch-vs pcontext))
   (define candidates (branch-candidates block branch-vs v-vals errors))
-  (define var-candidates (filter (lambda (c) (member (candidate-expr c) var-vs)) candidates))
-  (define branches
-    (remove-duplicates (append var-candidates (list (argmin candidate-score candidates)))))
-  (define pts-vec (pcontext-points pcontext))
-
-  ;; For timeline
-  (define block-jsexpr
-    (block->jsexpr block spec-block (append (map alt-expr sorted) (map candidate-expr branches))))
-  (timeline-push!/unsafe 'block block-jsexpr)
-  (define branch-roots (drop (hash-ref block-jsexpr 'roots) alt-count))
-
-  (define option-curves
-    (for/list ([c (in-list branches)]
-               [root (in-list branch-roots)])
-      (define v (candidate-expr c))
-      (define timeline-stop!
-        (timeline-start!/unsafe 'times (block->jsexpr block spec-block (list v))))
-      (define curve (branch-options c alts-vec errors pts-vec))
-      (define last-point (last curve))
-      (timeline-stop!)
-      (timeline-push! 'branch
-                      root
-                      (option-error last-point)
-                      (length (option-split-indices (pareto-point-data last-point)))
-                      (~a (representation-name (block-repr-of v))))
-      curve))
-  (define combined-option-curve
-    (for/fold ([curve '()]) ([branch-curve (in-list option-curves)])
-      (pareto-union curve branch-curve #:combine (lambda (old _new) old))))
+  (define curve
+    (pareto-options candidates sorted costs expr-cost err-cols errors (pcontext-points pcontext)))
 
   ;; Timeline
+  (define block-jsexpr
+    (block->jsexpr block
+                   spec-block
+                   (append (map alt-expr sorted)
+                           (map (compose option-expr pareto-point-data) curve))))
+  (timeline-push!/unsafe 'block block-jsexpr)
+  (for ([ppt (in-list curve)]
+        [root (in-list (drop (hash-ref block-jsexpr 'roots) alt-count))])
+    (define opt (pareto-point-data ppt))
+    (timeline-push! 'branch
+                    root
+                    (option-error ppt)
+                    (length (option-split-indices opt))
+                    (~a (representation-name (block-repr-of (option-expr opt))))))
   (timeline-push!/unsafe 'inputs (block->jsexpr block spec-block (map alt-expr sorted)))
   (timeline-push!/unsafe
    'outputs
    (block->jsexpr block
                   spec-block
                   (remove-duplicates
-                   (for*/list ([ppt (in-list combined-option-curve)]
+                   (for*/list ([ppt (in-list curve)]
                                [sidx (in-list (option-split-indices (pareto-point-data ppt)))])
                      (alt-expr (list-ref (option-alts (pareto-point-data ppt)) (si-cidx sidx)))))))
   (timeline-push! 'accuracy
                   (errors-score (first (block-errors block (list initial-v) pcontext)))
                   (baseline-errors-score err-cols alt-count)
-                  (for/fold ([best +inf.0]) ([ppt (in-list combined-option-curve)])
+                  (for/fold ([best +inf.0]) ([ppt (in-list curve)])
                     (min best (option-error ppt)))
                   (oracle-errors-score err-cols alt-count))
-  (for/list ([ppt (in-list combined-option-curve)])
+  (for/list ([ppt (in-list curve)])
     (define opt (pareto-point-data ppt))
     (timeline-push! 'count (length (option-alts opt)) (length (option-split-indices opt)))
     opt))
@@ -110,8 +100,13 @@
 (define (option-error ppt)
   (- (pareto-point-error ppt) (length (option-split-indices (pareto-point-data ppt)))))
 
-;; A branch expression, the point order along it, and its optimal split using every alt.
+;; A branch expression, the point order along it, and its optimal split using
+;; some number of the cheapest alts.
 (struct candidate (expr sorted-indices can-split splits score))
+
+;; How many of the cheapest alts a candidate's split needs.
+(define (candidate-alts c)
+  (add1 (apply max (map si-cidx (candidate-splits c)))))
 
 (define (branch-candidates block vs v-vals errors)
   ;; Expressions that sort the points identically give identical splits.
@@ -148,23 +143,74 @@
             (</total (vector-ref v-vals-vec prev-idx) (vector-ref v-vals-vec idx) repr))))
   (cons order can-split))
 
-(define (branch-options c alts-vec errors pts-vec)
-  (match-define (candidate v sorted-indices can-split splits score) c)
-  (define pts*
-    (for/list ([i (in-vector sorted-indices)])
-      (vector-ref pts-vec i)))
+;; What a program that tests the branch expression costs.
+(define (branch-cost-proc v v-cost)
+  (define repr (block-repr-of v))
+  (define node-cost (platform-node-cost-proc (*active-platform*)))
+  (define if-impl (get-fpcore-impl 'if '() (list (get-representation 'bool) repr repr)))
+  (define <=-impl (get-fpcore-impl '<= '() (list repr repr)))
+  (define test-cost
+    ((node-cost (list <=-impl v v)) v-cost ((node-cost (literal 0 (representation-name repr))))))
+  (curry (node-cost (list if-impl v v v)) test-cost))
 
-  (define-values (splitss scores)
-    (infer-option-prefixes errors sorted-indices can-split splits score))
-
-  (define points
-    (for/list ([count (in-range 1 (add1 (vector-length splitss)))])
-      (define split-indices (vector-ref splitss (sub1 count)))
-      (define alts (vector->list (vector-take alts-vec count)))
-      (define error (+ (/ (flvector-ref scores (sub1 count)) (vector-length sorted-indices)) 1))
-      (pareto-point count error (option split-indices alts pts* v))))
-  (for/fold ([curve '()]) ([point (in-list points)])
-    (pareto-union curve (list point) #:combine (lambda (old _new) old))))
+;; The Pareto curve of options over program cost, across every candidate and
+;; every number of cheapest alts allowed, found by branch and bound. A candidate
+;; scores no better with fewer alts, so once it has an option, its remaining
+;; ones only matter if they cost less than every curve point at least as
+;; accurate. A test of the branch expression adds to the cost of the costliest
+;; alt, which rules out every alt too costly for that at once.
+(define (pareto-options candidates alts costs expr-cost err-cols errors pts-vec)
+  (define num-points (vector-length pts-vec))
+  (define (point c cost)
+    (pareto-point cost (+ (/ (candidate-score c) num-points) 1) c))
+  (define (add curve ppt)
+    (pareto-union curve (list ppt) #:combine (lambda (old _new) old)))
+  (define singles
+    (for/fold ([curve '()])
+              ([err-col (in-list err-cols)]
+               [cost (in-vector costs)]
+               [alt-idx (in-naturals)])
+      (define single
+        (struct-copy candidate
+                     (first candidates)
+                     [splits (list (si alt-idx num-points))]
+                     [score (flvector-sum err-col)]))
+      (add curve (point single cost))))
+  (define curve
+    (for/fold ([curve singles]) ([c (in-list candidates)])
+      (define v (candidate-expr c))
+      (define branch-cost (branch-cost-proc v (expr-cost v)))
+      (let loop ([c c]
+                 [curve curve])
+        (match-define (candidate _ sorted-indices can-split splits _) c)
+        (define ppt
+          (point c
+                 (for/fold ([cost (vector-ref costs (si-cidx (last splits)))])
+                           ([split (in-list (rest (reverse splits)))])
+                   (branch-cost (vector-ref costs (si-cidx split)) cost))))
+        (define curve* (add curve ppt))
+        (define limit
+          (for/fold ([limit +inf.0])
+                    ([other (in-list curve*)]
+                     #:when (<= (pareto-point-error other) (pareto-point-error ppt)))
+            (min limit (pareto-point-cost other))))
+        (define count
+          (let skip ([count (sub1 (candidate-alts c))])
+            (if (and (positive? count) (>= (branch-cost (vector-ref costs (sub1 count)) 0) limit))
+                (skip (sub1 count))
+                count)))
+        (cond
+          [(zero? count) curve*]
+          [else
+           (define-values (splits* score*) (infer-option errors sorted-indices can-split count))
+           (loop (struct-copy candidate c [splits splits*] [score score*]) curve*)]))))
+  (pareto-map (lambda (c)
+                (match-define (candidate v sorted-indices _ splits _) c)
+                (define pts
+                  (for/list ([i (in-vector sorted-indices)])
+                    (vector-ref pts-vec i)))
+                (option splits (take alts (candidate-alts c)) pts v))
+              curve))
 
 (module+ test
   (require "../syntax/platform.rkt"
@@ -196,20 +242,22 @@
   (check-equal? unsorted-splits (list (si 1 1) (si 2 3)))
   (check-equal? unsorted-score 7.0)
 
+  (define (regimes-curve candidates)
+    (pareto-options candidates alts #(1.0 2.0) (const 0) err-cols errors pts-vec))
+
   (define (test-regimes expr goal)
     (define-values (block vs) (progs->block (list expr) #:ctx ctx))
     (define v-vals (block-eval block vs pctx))
-    (define c (first (branch-candidates block vs v-vals errors)))
+    (define candidates (branch-candidates block vs v-vals errors))
     (check (lambda (x y) (equal? (map si-cidx (option-split-indices x)) y))
-           (pareto-point-data (first (branch-options c (list->vector alts) errors pts-vec)))
+           (pareto-point-data (first (regimes-curve candidates)))
            goal))
 
   (define (test-regimes/prefixes expr goals)
     (define-values (block vs) (progs->block (list expr) #:ctx ctx))
     (define v-vals (block-eval block vs pctx))
-    (define c (first (branch-candidates block vs v-vals errors)))
-    (define options
-      (map pareto-point-data (reverse (branch-options c (list->vector alts) errors pts-vec))))
+    (define candidates (branch-candidates block vs v-vals errors))
+    (define options (map pareto-point-data (reverse (regimes-curve candidates))))
     (for ([goal (in-list goals)]
           [opt (in-list options)])
       (check (lambda (x y) (equal? (map si-cidx (option-split-indices x)) y)) opt goal)))
@@ -231,8 +279,7 @@
 (module core typed/racket
   (provide (struct-out si)
            transpose-errors
-           infer-option
-           infer-option-prefixes)
+           infer-option)
   (require math/flonum)
 
   ;; Struct representing a splitindex
@@ -344,36 +391,7 @@
          #:unless (and (< point-idx number-of-points)
                        (= (vector-ref alts point-idx) (vector-ref alts (sub1 point-idx)))))
         (si (vector-ref alts (sub1 point-idx)) point-idx)))
-    (values splits (flvector-ref row last-alt))) ; (splits, score)
-
-  ;; Repeatedly calculate the optimal regimes split, removing the costliest
-  ;; alt (and any alts costlier) one at a time, starting from a provided
-  ;; optimal split using every alt. Doing so until no alts remain yields the
-  ;; full set of Pareto optimal regime splits.
-  (: infer-option-prefixes
-     (-> (Vectorof FlVector)
-         (Vectorof Integer)
-         (Listof Boolean)
-         (Listof si)
-         Float
-         (Values (Vectorof (Listof si)) FlVector)))
-  (define (infer-option-prefixes errors sorted-indices can-split splits score)
-    (define number-of-alts (flvector-length (vector-ref errors 0)))
-    (: splitss (Vectorof (Listof si)))
-    (define splitss (make-vector number-of-alts (ann null (Listof si))))
-    (define scores (make-flvector number-of-alts +inf.0))
-    (let loop ([max-alt (sub1 number-of-alts)]
-               [splits splits]
-               [score score])
-      (define highest-used-alt (apply max (map (inst si-cidx Integer) splits)))
-      (for ([alt-idx (in-range highest-used-alt (add1 max-alt))])
-        (vector-set! splitss alt-idx splits)
-        (flvector-set! scores alt-idx score))
-      (when (> highest-used-alt 0)
-        (define-values (splits* score*)
-          (infer-option errors sorted-indices can-split highest-used-alt))
-        (loop (sub1 highest-used-alt) splits* score*)))
-    (values splitss scores)))
+    (values splits (flvector-ref row last-alt)))) ; (splits, score)
 
 (require (submod "." core))
 

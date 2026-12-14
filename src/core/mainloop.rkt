@@ -281,7 +281,7 @@
 
 (define (make-regime! block alts initial-v spec-block)
   (define repr (context-repr (*context*)))
-  (define alt-costs (alt-block-costs block))
+  (define alt-costs (compose (platform-cost-proc (*active-platform*)) (block-exprs block)))
 
   (cond
     [(and (flag-set? 'reduce 'regimes)
@@ -292,7 +292,8 @@
           (get-fpcore-impl '<= '() (list repr repr)))
      (define opts
        (pareto-regimes block
-                       (sort alts < #:key (compose alt-costs alt-expr))
+                       (sort alts < #:key (compose alt-costs alt-expr) #:cache-keys? #t)
+                       alt-costs
                        initial-v
                        (*pcontext*)
                        spec-block))
