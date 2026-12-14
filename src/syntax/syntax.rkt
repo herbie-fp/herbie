@@ -1,6 +1,6 @@
 #lang racket
 
-(require (only-in rival/eval/main rival-functions))
+(require (only-in rival rival-functions))
 
 (provide (struct-out literal)
          (struct-out approx)
