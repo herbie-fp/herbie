@@ -13,7 +13,8 @@
          splitpoints->json)
 
 (define (bits->tenths x)
-  (string->number (real->decimal-string x 1)))
+  (define rounded (round (* (inexact->exact x) 10)))
+  (exact->inexact (/ rounded 10)))
 
 (define (splitpoints->json vars alt repr)
   (for/list ([var (in-list vars)])
