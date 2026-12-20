@@ -148,7 +148,7 @@
                                  `(tr (td ,(format-percent (hash-ref (car table) 'valid 0)
                                                            (+ (hash-ref (car table) 'valid 0)
                                                               (hash-ref (car table) 'unknown 0))))
-                                      ,@(for/list ([(name sym) (in-dict fields)])
+                                      ,@(for/list ([sym (in-dict-values fields)])
                                           `(td ,(format-percent (hash-ref (car table) sym 0) total)))
                                       (td ,(~a n))))))))
 
