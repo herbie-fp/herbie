@@ -141,7 +141,7 @@
                         ("Can't" . unsamplable)))
   `((dt "Search") (dd (table ((class "times"))
                              (tr (th "Probability")
-                                 ,@(for/list ([(name sym) (in-dict fields)])
+                                 ,@(for/list ([name (in-dict-keys fields)])
                                      `(th ,name))
                                  (th "Iter"))
                              ,@(for/list ([(n table) (in-dict (sort sampling < #:key first))])
