@@ -180,7 +180,11 @@
 
 (define *herbie-version* "2.3")
 
-(define *herbie-commit* (git-command "rev-parse" "HEAD" #:default *herbie-version*))
+;; The Docker image has no .git, so CI sets HERBIE_COMMIT there; an image built by hand has it empty.
+(define *herbie-commit*
+  (match (getenv "HERBIE_COMMIT")
+    [(or #f "") (git-command "rev-parse" "HEAD" #:default *herbie-version*)]
+    [commit commit]))
 
 (define *herbie-branch* (git-command "rev-parse" "--abbrev-ref" "HEAD" #:default "release"))
 
