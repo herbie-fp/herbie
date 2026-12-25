@@ -170,7 +170,7 @@
   (parameterize ([current-error-port (open-output-nowhere)])
     (string-trim (with-output-to-string (λ () (system cmd))))))
 
-(define (git-command #:default default gitcmd . args)
+(define (git-command #:default [default #f] gitcmd . args)
   (cond
     [(or (directory-exists? ".git") (file-exists? ".git")) ; gitlinks like for worktrees
      (define cmd (format "git ~a ~a" gitcmd (string-join args " ")))
@@ -182,9 +182,11 @@
 
 ;; The Docker image has no .git, so CI sets HERBIE_COMMIT there; an image built by hand has it empty.
 (define *herbie-commit*
-  (match (getenv "HERBIE_COMMIT")
-    [(or #f "") (git-command "rev-parse" "HEAD" #:default *herbie-version*)]
-    [commit commit]))
+  (or (match (getenv "HERBIE_COMMIT")
+        ["" #f]
+        [commit commit])
+      (git-command "rev-parse" "HEAD")
+      *herbie-version*))
 
 (define *herbie-branch* (git-command "rev-parse" "--abbrev-ref" "HEAD" #:default "release"))
 
