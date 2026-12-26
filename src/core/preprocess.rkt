@@ -93,7 +93,7 @@
 
   ;; join covers and collected equalities
   (append covers
-          (for/list ([(ident _) (in-dict identities)]
+          (for/list ([ident (in-dict-keys identities)]
                      [idx (in-naturals 1)]
                      #:when (egraph-roots-equal? runner 0 idx))
             ident)))

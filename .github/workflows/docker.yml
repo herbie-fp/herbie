@@ -2,8 +2,9 @@ name: Docker image
 
 # The demo image, ghcr.io/herbie-fp/herbie: weekly from main, at each
 # release tag, and by hand. Built from the Dockerfile, smoke-tested
-# (/up answers), then pushed. Tags: main for the weekly build, the
-# version and latest for a release, and the commit for every build.
+# (it answers, and names a result after its commit), then pushed.
+# Tags: main for the weekly build, the version and latest for a
+# release, and the commit for every build.
 # A pull request that touches the build gets the build and the test,
 # not the push.
 
@@ -48,6 +49,7 @@ jobs:
           context: .
           load: true
           tags: herbie:test
+          build-args: HERBIE_COMMIT=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -55,9 +57,13 @@ jobs:
         run: |
           docker run -d --name demo -p 127.0.0.1:8000:80 herbie:test
           for _ in $(seq 1 30); do
-            curl -sf http://127.0.0.1:8000/up && exit 0
+            curl -sf http://127.0.0.1:8000/up && break
             sleep 2
           done
+          # The demo names a formula's result after the commit
+          curl -s -m 200 -o /dev/null -w '%{redirect_url}\n' \
+            --data-urlencode 'formula=(FPCore (x) (- (sqrt (+ x 1)) (sqrt x)))' \
+            http://127.0.0.1:8000/improve | grep -F "$GITHUB_SHA" && exit 0
           docker logs demo
           exit 1
 
@@ -77,4 +83,5 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: HERBIE_COMMIT=${{ github.sha }}
           cache-from: type=gha

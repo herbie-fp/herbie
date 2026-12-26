@@ -25,10 +25,6 @@ if [[ "$BRANCH" == egglog-* ]]; then
   set -- "$@" --enable generate:egglog
 fi
 
-if [[ "$BRANCH" == rival2-* || "$BRANCH" == "rival2" ]]; then
-  set -- "$@" --enable setup:rival2
-fi
-
 mkdir -p "$REPORTDIR"
 rm -rf "reports"/* || echo "nothing to delete"
 

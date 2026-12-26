@@ -22,9 +22,8 @@
                              "cover"
                              "rackunit-lib"
                              "web-server-lib"
-                             ("rival3" #:version "1.0")
                              ("egg-herbie" #:version "2.2")
-                             ("rival" #:version "2.3")
+                             ("rival" #:version "3.0")
                              ("fpbench" #:version "2.0.5")
                              "fmt"))
 

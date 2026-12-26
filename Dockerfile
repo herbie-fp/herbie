@@ -19,6 +19,9 @@ RUN raco pkg install --no-docs /src/egg-herbie
 COPY --from=egg-herbie-builder /usr/local/cargo/bin/egglog-experimental /usr/local/bin/egglog-experimental
 COPY src /src/herbie
 RUN raco pkg install --no-docs --auto /src/herbie
+# The commit, for naming saved results: the build has no .git to read it from
+ARG HERBIE_COMMIT
+ENV HERBIE_COMMIT=$HERBIE_COMMIT
 ENTRYPOINT ["racket", "/src/herbie/main.rkt"]
 EXPOSE 80
 # NOTE --public allows the Docker host to interact with the demo,

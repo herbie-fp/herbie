@@ -23,7 +23,6 @@ clean-herbie:
 update:
 	raco pkg install --update-deps --no-docs --auto $(FORCE_STALE_LAUNCHER) $(NO_SETUP) --name herbie src/
 	raco pkg update --auto $(NO_SETUP) rival
-	raco pkg update --auto $(NO_SETUP) rival3
 	raco pkg update --name herbie --deps search-auto $(NO_SETUP) src/
 
 egg-herbie:
@@ -71,7 +70,7 @@ start-server:
 		--log infra/server.log --quiet 2>&1
 
 fmt:
-	@raco fmt -i $(shell find egg-herbie src infra -name '*.rkt' -not -path 'src/platforms/*.rkt' -not -path 'infra/softposit.rkt')
+	@raco fmt -i $(shell find egg-herbie src infra -name '*.rkt' -not -path 'src/platforms/*.rkt')
 
 coverage:
 	@racket infra/coverage.rkt --benchmark $(or $(BENCH),bench/hamming) $(ARGS)

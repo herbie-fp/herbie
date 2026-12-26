@@ -5,10 +5,10 @@
   Lower layers do not import higher layers.
 - `core` has key algorithms and needs to be high-quality. `syntax` has
   core concepts and needs to be clean and readable. 
-- `explain.rkt` and `localize.rkt` are deprecated, as is the `rival`
-  (vs `rival3`) backend. Keep them working, but they needn't block
-  progress on the main path. The `egglog` backend is non-default but
-  we hope to switch to it one day. Experimental code is allowed.
+- `explain.rkt` and `localize.rkt` are deprecated. Keep them working,
+  but they needn't block progress on the main path. The `egglog`
+  backend is non-default but we hope to switch to it one day.
+  Experimental code is allowed.
 - The rest of `src` is, conceptually, glue code. Simple is best,
   optimize for maintainability. All of `src` goes through human code
   review and should match surrounding style.
