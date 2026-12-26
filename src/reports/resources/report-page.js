@@ -538,7 +538,6 @@ function buildDiffLine() {
     const submitButton = Element("button", "Compute Diff")
     submitButton.addEventListener("click", async (e) => {
         e.preventDefault();
-        radioState = radioState ?? "endAcc";
         otherJsonData = await fetchBaseline(urlInput.value);
         update();
     });
@@ -1167,10 +1166,12 @@ function filterTest(baseData) {
 }
 
 async function fetchBaseline(url) {
-    if (!url) return;
-
     if (url.endsWith("/")) url += "results.json";
     compareAgainstURL = url;
+    if (!url) {
+        diffAgainstFields = {};
+        return;
+    }
 
     const response = await fetch(url, {
         headers: { "content-type": "text/plain" },
@@ -1179,10 +1180,36 @@ async function fetchBaseline(url) {
     });
 
     const json = await response.json()
+    if (url !== compareAgainstURL) return otherJsonData;
     if (json.error) return;
 
+    radioState ??= "endAcc";
     diffAgainstFields = Object.fromEntries(json.tests.map((test) => [test.name, test]));
     return json;
+}
+
+async function compareNightly() {
+    if (location.hostname !== "nightly.cs.washington.edu") return;
+    const path = decodeURIComponent(new URL("results.json", location.href).pathname);
+    const run = path.match(/^\/reports\/herbie\/(\d+):([^:]+):[^/]+\/(.*)$/);
+    if (!run || run[2] === "main") return;
+
+    // Nightly seeds change at midnight on the server, not in the viewer's time zone.
+    const calendar = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles" });
+    const day = calendar.format(run[1] * 1000);
+    const response = await fetch("/reports-json/herbie/");
+    let baseline;
+    for (const { name } of await response.json()) {
+        const [timestamp, branch, _, __] = name.split(":");
+        if (branch === "main" && calendar.format(timestamp * 1000) === day) {
+            baseline = name;
+            break;
+        }
+    }
+
+    if (!baseline || document.querySelector("#compare-input").value) return;
+    otherJsonData = await fetchBaseline(`${location.origin}/reports/herbie/${baseline}/${run[3]}`);
+    update();
 }
 
 async function getResultsJson() {
@@ -1196,6 +1223,7 @@ async function getResultsJson() {
             return showGetJsonError();
         }
         update();
+        await compareNightly();
     }
 }
 
