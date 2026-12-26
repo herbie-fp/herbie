@@ -352,7 +352,7 @@ function getFilteredTests() {
 }
 
 function getFilteredBaselineTests() {
-    return getFilteredTests().map(getBaselineTest);
+    return getFilteredTests().map(getBaselineTest).filter(Boolean);
 }
 
 function getCurveCacheKey(tests) {
@@ -429,7 +429,7 @@ function plotXY(testsData, otherJsonData) {
         Plot.line([[0, 0], [1, 1]], { stroke: '#ddd' }),
     ];
     if (otherJsonData) {
-        marks.push(Plot.arrow(filteredTests, {
+        marks.push(Plot.arrow(filteredTests.filter(getBaselineTest), {
             x1: d => 1 - getBaselineTest(d).start / 64,
             y1: d => 1 - getBaselineTest(d).end / 64,
             x2: d => 1 - d.start / 64,
@@ -1095,7 +1095,7 @@ function showGetJsonError() {
 }
 
 function filterDirtyEqual(baseData, diffData) {
-    if (!hideDirtyEqual) {
+    if (!hideDirtyEqual || !diffData) {
         return false
     }
 
