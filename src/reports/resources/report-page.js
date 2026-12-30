@@ -1208,6 +1208,7 @@ async function compareNightly() {
     }
 
     if (!baseline || document.querySelector("#compare-input").value) return;
+    hideDirtyEqual = false;
     otherJsonData = await fetchBaseline(`${location.origin}/reports/herbie/${baseline}/${run[3]}`);
     update();
 }
