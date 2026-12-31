@@ -216,6 +216,10 @@
   [div-add (/ (+ a b) c) (+ (/ a c) (/ b c))]
   [div-add-rev (+ (/ a c) (/ b c)) (/ (+ a b) c)]
   [sub-div (- (/ a c) (/ b c)) (/ (- a b) c)]
+  ; Reuse an existing denominator so splitting the result can't repeatedly square it.
+  [frac-add-factor (+ (/ a b) (/ c (* b d))) (/ (+ (* a d) c) (* b d))]
+  [frac-sub-factor-lft (- (/ a (* b d)) (/ c b)) (/ (- a (* c d)) (* b d))]
+  [frac-sub-factor-rgt (- (/ a b) (/ c (* b d))) (/ (- (* a d) c) (* b d))]
   [frac-times (* (/ a b) (/ c d)) (/ (* a c) (* b d))]
   [frac-2neg (/ a b) (/ (neg a) (neg b))]
   [frac-2neg-rev (/ (neg a) (neg b)) (/ a b)])
