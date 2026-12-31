@@ -195,10 +195,10 @@
     (sort (hash-values groups) group<?))
 
   (define (compute-referrers parents root)
-    (define seen (mutable-seteq))
+    (define seen (make-hasheq))
     (define (recurse! cur)
-      (unless (set-member? seen cur)
-        (set-add! seen cur)
+      (unless (hash-has-key? seen cur)
+        (hash-set! seen cur #t)
         (for-each recurse! (vector-ref parents cur))))
     (recurse! (val-idx root))
     seen)
@@ -239,7 +239,7 @@
                [can-refer (in-value (compute-referrers parents (get-starting-expr (car start-alts))))]
                [altn (in-list start-alts)]
                [full-altn (in-list starting-alts)]
-               #:when (set-member? can-refer (val-idx (alt-expr full-altn))))
+               #:when (hash-has-key? can-refer (val-idx (alt-expr full-altn))))
      (reconstruct-alt altn full-altn can-refer))
    #:key (compose val-idx alt-expr)))
 

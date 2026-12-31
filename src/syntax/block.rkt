@@ -11,11 +11,13 @@
          (struct-out block)
          block-empty ; Block
          block-empty-extend
-         block-push!
+         block-push! ; Block -> Node -> Val
+         unsafe-block-push! ; Block -> Node -> Integer
          block-add! ; Block -> (or Expr Val Expr<Val>) -> Val
          block-copy-only!
          block-length ; Block -> Integer
          block-free-vars ; Block -> (Val -> Set<Var>)
+         unsafe-block-ref ; Block -> Integer -> Node
          in-block ; Block -> Sequence<Node>
          block-reachable ; Block -> List<Val> -> List<Val>
          block-exprs
@@ -70,9 +72,12 @@
 (define (block-length b)
   (dvector-length (block-nodes b)))
 
-(define (block-push! b term)
+(define (unsafe-block-push! b term)
   (define hashcons (block-index b))
-  (val b (hash-ref! hashcons term (lambda () (dvector-add! (block-nodes b) term)))))
+  (hash-ref! hashcons term (lambda () (dvector-add! (block-nodes b) term))))
+
+(define (block-push! b term)
+  (val b (unsafe-block-push! b term)))
 
 (define (block-add! b expr)
   (define (munge prog)
@@ -80,12 +85,16 @@
       [(val b* idx*)
        (assert-block-v! b prog)
        idx*]
-      [_ (val-idx (block-push! b (expr-recurse prog munge)))]))
+      [_ (unsafe-block-push! b (expr-recurse prog munge))]))
   (val b (munge expr)))
+
+;; Unlike val-def, children are raw indices valid only in this block.
+(define (unsafe-block-ref b idx)
+  (dvector-ref (block-nodes b) idx))
 
 (define (val-def x)
   (match-define (val b idx) x)
-  (expr-recurse (dvector-ref (block-nodes b) idx) (lambda (ref) (val b ref))))
+  (expr-recurse (unsafe-block-ref b idx) (lambda (ref) (val b ref))))
 
 (define (progs->block exprs #:ctx ctx)
   (define out (block-empty ctx))
