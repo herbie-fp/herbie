@@ -26,33 +26,27 @@
 
 (struct alt-table (point-idx->alts alt->point-idxs alt->done? alt->cost pcontext all) #:prefab)
 
-;; Keep (index . cost) pairs in descending block order. Shared subexpressions
-;; often give both lists the same tail, which needs no further merging.
-(define (sorted-index-union xs ys)
-  (match* (xs ys)
-    [('() _) ys]
-    [(_ '()) xs]
-    [((cons x xs*) (cons y ys*))
-     (cond
-       [(eq? xs ys) xs]
-       [(> (car x) (car y)) (cons x (sorted-index-union xs* ys))]
-       [(< (car x) (car y)) (cons y (sorted-index-union xs ys*))]
-       [else (cons x (sorted-index-union xs* ys*))])]))
-
 (define (alt-block-costs block)
   (define active-platform (*active-platform*))
   (define (literal-cost v)
     (platform-repr-cost active-platform (block-repr-of v)))
-  (define (reachable-costs v recurse)
+  ;; block-recurse caches one visitor per node. Stamp it with the root index
+  ;; so shared nodes contribute only once, without clearing marks between roots.
+  (define (make-visitor cost children)
+    (define seen #f)
+    (lambda (root total)
+      (cond
+        [(eqv? seen root) total]
+        [else
+         (set! seen root)
+         (for/fold ([sum (+ total cost)]) ([visit (in-list children)])
+           (visit root sum))])))
+  (define (dag-visitor v recurse)
     (match (val-def v)
       [(approx _ impl) (recurse impl)]
-      [(? literal?) (list (cons (val-idx v) (literal-cost v)))]
-      [(list (? impl-exists? impl) args ...)
-       ;; A parent always has a higher index than its children.
-       (cons (cons (val-idx v) (impl-info impl 'cost))
-             (for/fold ([nodes '()]) ([arg (in-list args)])
-               (sorted-index-union nodes (recurse arg))))]
-      [_ '()])) ; variables and specs
+      [(? literal?) (make-visitor (literal-cost v) '())]
+      [(list (? impl-exists? impl) args ...) (make-visitor (impl-info impl 'cost) (map recurse args))]
+      [_ (lambda (root total) total)])) ; variables and specs
   (define (tree-cost v recurse)
     (match (val-def v)
       [(approx _ impl) (recurse impl)]
@@ -62,8 +56,8 @@
       [_ 0])) ; variables and specs
   (cond
     [(flag-set? 'reduce 'dag-cost)
-     (define reachable (block-recurse block reachable-costs))
-     (block-recurse block (lambda (v _) (for/sum ([entry (in-list (reachable v))]) (cdr entry))))]
+     (define visitor (block-recurse block dag-visitor))
+     (block-recurse block (lambda (v _) ((visitor v) (val-idx v) 0)))]
     [else (block-recurse block tree-cost)]))
 
 (define (make-alt-table block pcontext initial-alt)
