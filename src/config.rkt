@@ -11,7 +11,7 @@
         [setup . (search preprocess)]
         [localize . ()]
         [generate . (rr taylor proofs evaluate)]
-        [reduce . (regimes branch-expressions)]
+        [reduce . (regimes branch-expressions dag-cost)]
         [rules . (arithmetic polynomials fractions exponents trigonometry hyperbolic special)]
         [dump . ()]))
 
@@ -23,8 +23,7 @@
         [reduce . (avg-error simplify)]
         [rules . (numerics special bools branches)]))
 
-(define debug-flags
-  #hash([generate . (egglog)] [reduce . (dag-cost)] [dump . (egg rival egglog trace intermediates)]))
+(define debug-flags #hash([generate . (egglog)] [dump . (egg rival egglog trace intermediates)]))
 
 (define all-flags (hash-union default-flags deprecated-flags debug-flags #:combine set-union))
 
