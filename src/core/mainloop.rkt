@@ -148,15 +148,14 @@
   (define (group-equivalent-alts alts)
     ;; Each group is represented by its first index. Split only when a
     ;; point distinguishes two patches that agreed on all earlier points.
-    (define n (length alts))
     (define starts (make-hasheq))
     (define representatives
-      (for/vector #:length n
+      (for/vector #:length (length alts)
                   ([altn (in-list alts)]
                    [i (in-naturals)])
         (hash-ref! starts (val-idx (get-starting-expr altn)) i)))
     (define evaluate (compile-block block (map alt-expr alts)))
-    (define cache (make-vector n))
+    (define cache (make-vector (length alts)))
     (for ([point (in-vector (pcontext-points (*pcontext*)))])
       (define outputs (evaluate point cache))
       (define splits (make-hash))
