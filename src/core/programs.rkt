@@ -91,34 +91,20 @@
 (define (block-replace-subexpr block expr from to [can-refer #f])
   (define cache (make-hasheq))
   (define from-idx (val-idx from))
-  (let loop ([v expr])
-    (define idx (val-idx v))
+  (define (loop idx)
     (cond
-      [(< idx from-idx) v]
-      [(= idx from-idx) to]
-      [(and can-refer (not (set-member? can-refer idx))) v]
+      [(< idx from-idx) idx]
+      [(= idx from-idx) (val-idx to)]
+      [(and can-refer (not (hash-has-key? can-refer idx))) idx]
       [else
        (hash-ref! cache
                   idx
                   (lambda ()
-                    (match (val-def v)
-                      [(approx spec impl)
-                       (define impl* (loop impl))
-                       (if (= (val-idx impl*) (val-idx impl))
-                           v
-                           (block-push! block (approx spec (val-idx impl*))))]
-                      [node
-                       (define unchanged? #t)
-                       (define node*
-                         (expr-recurse node
-                                       (lambda (arg)
-                                         (define arg* (loop arg))
-                                         (unless (= (val-idx arg*) (val-idx arg))
-                                           (set! unchanged? #f))
-                                         (val-idx arg*))))
-                       (if unchanged?
-                           v
-                           (block-push! block node*))])))])))
+                    ;; Work directly on indices. Hash-consing returns the original
+                    ;; index when no implementation child changed.
+                    (define node (unsafe-block-ref block idx))
+                    (unsafe-block-push! block (expr-recurse node loop))))]))
+  (val block (loop (val-idx expr))))
 
 (module+ test
   (require rackunit)

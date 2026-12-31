@@ -942,7 +942,7 @@
                                              (spec-arg-types impl (length args))))])
              (val-idx (add-id arg-id arg-type))))
          (cons impl args*)]))
-    (val-idx (block-push! block enode*)))
+    (unsafe-block-push! block enode*))
 
   (define (add-id id type)
     (define key (cons id type))
