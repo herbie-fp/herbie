@@ -26,57 +26,39 @@
 
 (struct alt-table (point-idx->alts alt->point-idxs alt->done? alt->cost pcontext all) #:prefab)
 
-(define (sorted-index-union xs ys)
-  (match* (xs ys)
-    [('() _) ys]
-    [(_ '()) xs]
-    [((cons x xs*) (cons y ys*))
-     (cond
-       [(> x y) (cons x (sorted-index-union xs* ys))]
-       [(< x y) (cons y (sorted-index-union xs ys*))]
-       [else (cons x (sorted-index-union xs* ys*))])]))
-
 (define (alt-block-costs block)
   (define active-platform (*active-platform*))
-  (define (node-cost v)
+  (define (literal-cost v)
+    (platform-repr-cost active-platform (block-repr-of v)))
+  ;; block-recurse caches one visitor per node. Stamp it with the root index
+  ;; so shared nodes contribute only once, without clearing marks between roots.
+  (define (make-visitor cost children)
+    (define seen #f)
+    (lambda (root total)
+      (cond
+        [(eqv? seen root) total]
+        [else
+         (set! seen root)
+         (for/fold ([sum (+ total cost)]) ([visit (in-list children)])
+           (visit root sum))])))
+  (define (dag-visitor v recurse)
     (match (val-def v)
-      [(? literal?) (platform-repr-cost active-platform (block-repr-of v))]
-      [(? symbol?) 0]
-      [(? number?) 0] ; specs
-      [(approx _ _) 0]
-      [(list (? (negate impl-exists?) _) args ...) 0] ; specs
-      [(list impl args ...) (impl-info impl 'cost)]))
-  (define (sum-set nodes)
-    (for/sum ([idx (in-list nodes)]) (node-cost (val block idx))))
-  (define (node-reachable-mask v recurse)
-    (define node (val-def v))
-    (define idx (val-idx v))
-    (define self-set (list idx))
-    (match node
-      [(? number?) '()] ; specs
       [(approx _ impl) (recurse impl)]
-      [(list (? (negate impl-exists?) _) args ...) '()] ; specs
-      [(list impl args ...)
-       (for/fold ([nodes self-set]) ([arg (in-list args)])
-         (sorted-index-union nodes (recurse arg)))]
-      [_ self-set]))
-  (define reachable-mask (block-recurse block node-reachable-mask))
-  (define (dag-cost v recurse)
-    (define node (val-def v))
-    (match node
-      [(? number?) 0] ; specs
-      [(approx _ impl) (recurse impl)]
-      [(list (? (negate impl-exists?) _) args ...) 0] ; specs
-      [(list impl args ...) (sum-set (reachable-mask v))]
-      [_ (node-cost v)]))
+      [(? literal?) (make-visitor (literal-cost v) '())]
+      [(list (? impl-exists? impl) args ...) (make-visitor (impl-info impl 'cost) (map recurse args))]
+      [_ (lambda (root total) total)])) ; variables and specs
   (define (tree-cost v recurse)
     (match (val-def v)
-      [(? number?) 0] ; specs
       [(approx _ impl) (recurse impl)]
-      [(list (? (negate impl-exists?) _) args ...) 0] ; specs
-      [(list impl args ...) (+ (node-cost v) (for/sum ([arg (in-list args)]) (recurse arg)))]
-      [_ (node-cost v)]))
-  (block-recurse block (if (flag-set? 'reduce 'dag-cost) dag-cost tree-cost)))
+      [(? literal?) (literal-cost v)]
+      [(list (? impl-exists? impl) args ...)
+       (+ (impl-info impl 'cost) (for/sum ([arg (in-list args)]) (recurse arg)))]
+      [_ 0])) ; variables and specs
+  (cond
+    [(flag-set? 'reduce 'dag-cost)
+     (define visitor (block-recurse block dag-visitor))
+     (block-recurse block (lambda (v _) ((visitor v) (val-idx v) 0)))]
+    [else (block-recurse block tree-cost)]))
 
 (define (make-alt-table block pcontext initial-alt)
   (define cost ((alt-block-costs block) (alt-expr initial-alt)))

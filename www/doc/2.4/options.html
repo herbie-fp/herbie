@@ -254,10 +254,10 @@
       try to branch on variables.</dd>
 
     <dt><code>reduce:dag-cost</code></dt>
-    <dd>This option, off by default, uses a more complex algorithm
-    when pruning. It slows Herbie down, particularly for large
-    programs. If turned on, Herbie will use more common subexpressions
-    and make more use of functions that return arrays.</dd>
+    <dd>This option, on by default, counts the cost of each shared
+    subexpression once when pruning programs. This favors programs that
+    reuse computations, including functions that return arrays. If turned
+    off, Herbie counts each occurrence separately.</dd>
   </dl>
 
 </body>
