@@ -1,7 +1,7 @@
 #lang racket
 (require math/bigfloat
          math/base
-         (only-in fpbench interval range-table-ref condition->range-table [expr? fpcore-expr?]))
+         (only-in fpbench interval interval-union range-table-ref condition->range-table))
 (require "../utils/common.rkt"
          "../utils/errors.rkt"
          "../syntax/float.rkt"
@@ -17,11 +17,16 @@
 
 (define (precondition->hyperrects pre vars var-reprs)
   (define range-table (condition->range-table pre))
+  ;; Once the prefix product exceeds the budget, hull this and all later dimensions.
+  (define count 1)
   (apply cartesian-product
          (for/list ([var-name (in-vector vars)]
                     [var-repr (in-vector var-reprs)])
-           (map (lambda (interval) (fpbench-ival->ival var-repr interval))
-                (range-table-ref range-table var-name)))))
+           (define ranges (range-table-ref range-table var-name))
+           (set! count (* count (length ranges)))
+           (if (> count 4096)
+               (list (fpbench-ival->ival var-repr (foldl interval-union #f ranges)))
+               (map (lambda (interval) (fpbench-ival->ival var-repr interval)) ranges)))))
 
 (define (fpbench-ival->ival repr fpbench-interval)
   (match-define (interval lo hi lo? hi?) fpbench-interval)
