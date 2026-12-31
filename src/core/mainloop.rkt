@@ -157,16 +157,14 @@
         (hash-ref! starts (val-idx (get-starting-expr altn)) i)))
     (define evaluate (compile-block block (map alt-expr alts)))
     (define outputs (make-vector n))
-    (define splits (make-hash))
     (for ([point (in-vector (pcontext-points (*pcontext*)))])
       (evaluate point outputs)
+      (define splits (make-hash))
       (for ([rep (in-vector representatives)]
             [out (in-vector outputs)]
             [i (in-naturals)]
-            #:unless (or (= i rep) (equal? out (vector-ref outputs rep))))
-        (vector-set! representatives i (hash-ref! splits (cons rep out) i)))
-      (unless (hash-empty? splits)
-        (hash-clear! splits)))
+            #:unless (equal? out (vector-ref outputs rep)))
+        (vector-set! representatives i (hash-ref! splits (cons rep out) i))))
 
     (define block-cost (alt-block-costs block))
 
