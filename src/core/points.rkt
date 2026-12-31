@@ -97,8 +97,16 @@
         [exact (in-vector (pcontext-exacts pcontext))]
         [pidx (in-naturals)])
     (define outs (fn point))
-    (for ([out (in-vector outs)]
-          [result (in-vector results)])
-      (define err-bits (error-bits out exact))
-      (flvector-set! result pidx err-bits)))
+    ;; Adjacent rewrites often round to the same value. Start empty since
+    ;; even matching the exact value can have nonzero error (arrays, NaNs).
+    (for/fold ([prev #f]
+               [bits #f])
+              ([out (in-vector outs)]
+               [result (in-vector results)])
+      (define err-bits
+        (if (and bits (eqv? out prev))
+            bits
+            (error-bits out exact)))
+      (flvector-set! result pidx err-bits)
+      (values out err-bits)))
   (vector->list results))

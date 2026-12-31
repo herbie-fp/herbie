@@ -42,7 +42,10 @@
      (define max-error (expt 2 (representation-total-bits repr)))
      (define finite-ulps
        (if (eq? repr <binary64>)
-           (lambda (x y) (+ 1 (abs (flonums-between x y))))
+           (lambda (x y)
+             (if (fl= x y)
+                 1
+                 (+ 1 (abs (flonums-between x y)))))
            (lambda (x y) (+ 1 (abs (- (->ordinal y) (->ordinal x)))))))
      (lambda (x y)
        (if (or (special? x) (special? y))
@@ -80,8 +83,12 @@
        (cons lower higher)))
 
 (define (ulps->bits x)
+  ;; Keep the fixnum check so Racket can specialize real->double-flonum.
   (if (fixnum? x)
-      (fl/ (fllog (real->double-flonum x)) (fllog 2.0))
+      (case x
+        [(1) 0.0]
+        [(2) 1.0]
+        [else (fl/ (fllog (real->double-flonum x)) (fllog 2.0))])
       (fl/ (fllog (real->double-flonum x)) (fllog 2.0))))
 
 (define (random-generate repr)
