@@ -1063,41 +1063,36 @@
 ;; A mini-interpreter for egraph "schedules" including running egg,
 ;; pruning certain kinds of nodes, extracting expressions, etc.
 
-;; Runs rules over the egraph with the given egg parameters.
-(define (egraph-run-rules egg-graph0
+;; Runs rules in place. Copy the graph only when branching from the same state.
+(define (egraph-run-rules egg-graph
                           egg-rules
                           #:node-limit [node-limit #f]
                           #:iter-limit [iter-limit #f]
                           #:scheduler [scheduler 'backoff])
-  ;; run the rules
-  (define egg-graph (egraph_copy egg-graph0))
   (define iteration-data (egraph-run egg-graph egg-rules node-limit iter-limit scheduler))
 
   (when (egraph_is_unsound_detected egg-graph)
     (warn 'unsound-egraph #:url "faq.html#unsound-egraph" "unsoundness detected in the egraph"))
   (timeline-push! 'stop (~a (egraph_get_stop_reason egg-graph)) 1)
-  (values egg-graph iteration-data))
+  iteration-data)
 
 (define (egraph-analyze-rewrite-impact block vs ctx iter)
   (define egg-graph (egraph_create))
   (egraph-add-exprs egg-graph block vs ctx)
-  (define-values (egg-graph0 _0) (egraph-run-rules egg-graph '()))
-  (define-values (egg-graph1 _1)
-    (if (> iter 0)
-        (egraph-run-rules egg-graph0 (convert-rules (*rules*)) #:iter-limit iter)
-        (values egg-graph0 _0)))
-  (define-values (egg-graph3 iter-data3) (egraph-run-rules egg-graph1 '()))
-  (define initial-size (iteration-data-num-nodes (last iter-data3)))
+  (egraph-run-rules egg-graph '())
+  (when (> iter 0)
+    (egraph-run-rules egg-graph (convert-rules (*rules*)) #:iter-limit iter))
+  (define initial-size (iteration-data-num-nodes (last (egraph-run-rules egg-graph '()))))
+  (define (size-after graph rules)
+    (define data (egraph-run-rules graph (convert-rules rules) #:iter-limit 2))
+    (if (empty? data)
+        initial-size
+        (iteration-data-num-nodes (last data))))
   (define results
     (for/list ([rule (in-list (*rules*))])
-      (define-values (egg-graph5 iter-data5)
-        (egraph-run-rules egg-graph3 (convert-rules (list rule)) #:iter-limit 2))
-      (define size (iteration-data-num-nodes (last (if (empty? iter-data5) iter-data3 iter-data5))))
+      (define size (size-after (egraph_copy egg-graph) (list rule)))
       (cons rule (- size initial-size))))
-  (define final-size
-    (let-values ([(egg-graph6 iter-data6)
-                  (egraph-run-rules egg-graph3 (convert-rules (*rules*)) #:iter-limit 2)])
-      (iteration-data-num-nodes (last (if (empty? iter-data6) iter-data3 iter-data6)))))
+  (define final-size (size-after egg-graph (*rules*)))
   (values initial-size final-size results))
 
 (define (egraph-run-schedule block vs schedule ctx)
@@ -1106,7 +1101,7 @@
 
   ; insert expressions into the e-graph
   (define root-ids (egraph-add-exprs egg-graph block vs ctx))
-  (define-values (egg-graph0 rebuild-data) (egraph-run-rules egg-graph '()))
+  (define rebuild-data (egraph-run-rules egg-graph '()))
 
   (define (rewrite-node-limit initial-size)
     (if initial-size
@@ -1114,42 +1109,35 @@
         (*node-limit*)))
 
   ; run the schedule
-  (define egg-graph*
-    (for/fold ([egg-graph egg-graph0]
-               [rewrite-initial-size (iteration-data-num-nodes (last rebuild-data))]
-               #:result egg-graph)
-              ([step (in-list schedule)])
-      (define-values (egg-graph* iteration-data)
-        (match step
-          ['lower
-           (define rules (convert-rules (platform-lowering-rules)))
-           (egraph-run-rules egg-graph rules #:iter-limit 1 #:scheduler 'simple)]
-          ['unsound
-           (define rules (convert-rules (*sound-removal-rules*)))
-           (egraph-run-rules egg-graph rules #:iter-limit 1 #:scheduler 'simple)]
-          ['rewrite
-           (define rules (convert-rules (*rules*)))
-           (egraph-run-rules egg-graph
-                             rules
-                             #:node-limit (rewrite-node-limit rewrite-initial-size))]))
+  (for/fold ([rewrite-initial-size (iteration-data-num-nodes (last rebuild-data))])
+            ([step (in-list schedule)])
+    (define iteration-data
+      (match step
+        ['lower
+         (define rules (convert-rules (platform-lowering-rules)))
+         (egraph-run-rules egg-graph rules #:iter-limit 1 #:scheduler 'simple)]
+        ['unsound
+         (define rules (convert-rules (*sound-removal-rules*)))
+         (egraph-run-rules egg-graph rules #:iter-limit 1 #:scheduler 'simple)]
+        ['rewrite
+         (define rules (convert-rules (*rules*)))
+         (egraph-run-rules egg-graph rules #:node-limit (rewrite-node-limit rewrite-initial-size))]))
 
-      ; get cost statistics
-      (for ([iter (in-list iteration-data)]
-            [i (in-naturals)])
-        (define cnt (iteration-data-num-nodes iter))
-        (define cost (for/sum ([id (in-list root-ids)]) (egraph_get_cost egg-graph* id i)))
-        (timeline-push! 'egraph i cnt cost (iteration-data-time iter)))
+    ; get cost statistics
+    (for ([iter (in-list iteration-data)]
+          [i (in-naturals)])
+      (define cnt (iteration-data-num-nodes iter))
+      (define cost (for/sum ([id (in-list root-ids)]) (egraph_get_cost egg-graph id i)))
+      (timeline-push! 'egraph i cnt cost (iteration-data-time iter)))
 
-      (define rewrite-initial-size*
-        (if (empty? iteration-data)
-            rewrite-initial-size
-            (iteration-data-num-nodes (last iteration-data))))
-      (values egg-graph* rewrite-initial-size*)))
+    (if (empty? iteration-data)
+        rewrite-initial-size
+        (iteration-data-num-nodes (last iteration-data))))
 
   ; root eclasses may have changed
-  (define root-ids* (map (lambda (id) (egraph_find egg-graph* id)) root-ids))
+  (define root-ids* (map (lambda (id) (egraph_find egg-graph id)) root-ids))
   ; return what we need
-  (values root-ids* egg-graph*))
+  (values root-ids* egg-graph))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Public API
