@@ -146,8 +146,29 @@
   (timeline-event! 'reconstruct)
 
   (define (group-equivalent-alts alts)
-    (define signatures (block-eval (*global-block*) (map alt-expr alts) (*pcontext*)))
-    (define block-cost (alt-block-costs (*global-block*)))
+    ;; Each group is represented by its first index. Split only when a
+    ;; point distinguishes two patches that agreed on all earlier points.
+    (define n (length alts))
+    (define starts (make-hasheqv))
+    (define representatives
+      (for/vector #:length n
+                  ([altn (in-list alts)]
+                   [i (in-naturals)])
+        (hash-ref! starts (val-idx (get-starting-expr altn)) i)))
+    (define evaluate (compile-block block (map alt-expr alts)))
+    (define outputs (make-vector n))
+    (define splits (make-hash))
+    (for ([point (in-vector (pcontext-points (*pcontext*)))])
+      (evaluate point outputs)
+      (for ([rep (in-vector representatives)]
+            [out (in-vector outputs)]
+            [i (in-naturals)]
+            #:unless (or (= i rep) (equal? out (vector-ref outputs rep))))
+        (vector-set! representatives i (hash-ref! splits (cons rep out) i)))
+      (unless (hash-empty? splits)
+        (hash-clear! splits)))
+
+    (define block-cost (alt-block-costs block))
 
     (define (best-alt alt1 alt2)
       (define cost1 (block-cost (alt-expr alt1)))
@@ -156,11 +177,15 @@
           alt1
           alt2))
 
-    (define groups (make-hash))
+    (define groups (make-hasheqv))
     (for ([altn (in-list alts)]
-          [signature (in-vector signatures)])
-      (define key (cons (get-starting-expr altn) signature))
-      (hash-update! groups key (curry best-alt altn) altn))
+          [rep (in-vector representatives)])
+      (define prev (hash-ref groups rep #f))
+      (hash-set! groups
+                 rep
+                 (if prev
+                     (best-alt altn prev)
+                     altn)))
 
     ;; The result and start value IDs uniquely identify each group.
     (define (group<? alt1 alt2)
