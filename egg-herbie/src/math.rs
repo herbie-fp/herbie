@@ -16,12 +16,7 @@ pub type Runner = egg::Runner<Math, ConstantFold, IterData>;
 pub type Iteration = egg::Iteration<IterData>;
 
 pub struct IterData {
-    pub extracted: Vec<(Id, Extracted)>,
-}
-
-pub struct Extracted {
-    pub best: RecExpr,
-    pub cost: usize,
+    pub costs: Vec<(Id, usize)>,
 }
 
 // cost function similar to AstSize except it will
@@ -58,16 +53,12 @@ impl<'a> CostFunction<Math> for AltCost<'a> {
 impl IterationData<Math, ConstantFold> for IterData {
     fn make(runner: &Runner) -> Self {
         let extractor = Extractor::new(&runner.egraph, AltCost::new(&runner.egraph));
-        let extracted = runner
+        let costs = runner
             .roots
             .iter()
-            .map(|&root| {
-                let (cost, best) = extractor.find_best(root);
-                let ext = Extracted { cost, best };
-                (root, ext)
-            })
+            .map(|&root| (root, extractor.find_best_cost(root)))
             .collect();
-        Self { extracted }
+        Self { costs }
     }
 }
 

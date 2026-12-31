@@ -137,7 +137,12 @@ pub unsafe extern "C" fn egraph_run(
     // Safety: `ptr` was box allocated by `egraph_create`
     let mut context = Box::from_raw(ptr);
 
-    if context.runner.stop_reason.is_none() {
+    // Reset the schedule step's limits and history without copying the graph.
+    context.runner = {
+        let mut runner = Runner::new(Default::default()).with_egraph(context.runner.egraph);
+        runner.roots = context.runner.roots;
+        runner.egraph.rebuild();
+
         let length: usize = rules_array_length as usize;
         let ffi_rules: &[*mut FFIRule] = slice::from_raw_parts(rules_array_ptr, length);
         let mut ffi_tuples: Vec<(&str, &str, &str)> = vec![];
@@ -154,14 +159,13 @@ pub unsafe extern "C" fn egraph_run(
         let rules: Vec<Rewrite> = math::mk_rules(&ffi_tuples);
         context.rules = rules;
 
-        context.runner = if simple_scheduler {
-            context.runner.with_scheduler(SimpleScheduler)
+        let runner = if simple_scheduler {
+            runner.with_scheduler(SimpleScheduler)
         } else {
-            context.runner.with_scheduler(BackoffScheduler::default())
+            runner.with_scheduler(BackoffScheduler::default())
         };
 
-        context.runner = context
-            .runner
+        runner
             .with_node_limit(node_limit as usize)
             .with_iter_limit(iter_limit as usize) // should never hit
             .with_time_limit(Duration::from_secs(u64::MAX))
@@ -172,8 +176,8 @@ pub unsafe extern "C" fn egraph_run(
                     Ok(())
                 }
             })
-            .run(&context.rules);
-    }
+            .run(&context.rules)
+    };
 
     // Prune all e-nodes with children where its e-class has a leaf node (with no children). Pruning
     // safely improves performance because pruning occurs right before extraction and leaf e-nodes
@@ -220,7 +224,7 @@ pub unsafe extern "C" fn egraph_get_stop_reason(ptr: *mut Context) -> u32 {
     }
 }
 
-fn find_extracted(runner: &Runner, id: u32, iter: u32) -> &Extracted {
+fn find_cost(runner: &Runner, id: u32, iter: u32) -> usize {
     let id = runner.egraph.find(Id::from(id as usize));
 
     // go back one more iter, egg can duplicate the final iter in the case of an error
@@ -235,11 +239,11 @@ fn find_extracted(runner: &Runner, id: u32, iter: u32) -> &Extracted {
 
     runner.iterations[sound_iter]
         .data
-        .extracted
+        .costs
         .iter()
         .find(|(i, _)| runner.egraph.find(*i) == id)
-        .map(|(_, ext)| ext)
-        .expect("Couldn't find matching extraction!")
+        .map(|&(_, cost)| cost)
+        .expect("Couldn't find matching cost!")
 }
 
 #[no_mangle]
@@ -347,7 +351,5 @@ pub unsafe extern "C" fn egraph_is_unsound_detected(ptr: *mut Context) -> bool {
 pub unsafe extern "C" fn egraph_get_cost(ptr: *mut Context, node_id: u32, iter: u32) -> u32 {
     // Safety: `ptr` was box allocated by `egraph_create`
     let context = ManuallyDrop::new(Box::from_raw(ptr));
-    let ext = find_extracted(&context.runner, node_id, iter);
-
-    ext.cost as u32
+    find_cost(&context.runner, node_id, iter) as u32
 }
