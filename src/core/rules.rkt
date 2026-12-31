@@ -515,17 +515,17 @@
   [2-tan (/ (* 2 (tan x)) (- 1 (* (tan x) (tan x)))) (tan (* 2 x))])
 
 (define-rules trigonometry
-  [diff-cos-rev (* -2 (* (sin (/ (- x y) 2)) (sin (/ (+ x y) 2)))) (- (cos x) (cos y))]
-  [diff-sin-rev (* 2 (* (sin (/ (- x y) 2)) (cos (/ (+ x y) 2)))) (- (sin x) (sin y))]
+  [diff-cos-rev (* (sin (/ (- x y) 2)) (sin (/ (+ x y) 2))) (/ (- (cos y) (cos x)) 2)]
+  [diff-sin-rev (* (sin (/ (- x y) 2)) (cos (/ (+ x y) 2))) (/ (- (sin x) (sin y)) 2)]
   [diff-atan-rev (atan2 (- x y) (+ 1 (* x y))) (- (atan x) (atan y))]
-  [sum-sin-rev (* 2 (* (sin (/ (+ x y) 2)) (cos (/ (- x y) 2)))) (+ (sin x) (sin y))]
-  [sum-cos-rev (* 2 (* (cos (/ (+ x y) 2)) (cos (/ (- x y) 2)))) (+ (cos x) (cos y))]
+  [sum-sin-rev (* (sin (/ (+ x y) 2)) (cos (/ (- x y) 2))) (/ (+ (sin x) (sin y)) 2)]
+  [sum-cos-rev (* (cos (/ (+ x y) 2)) (cos (/ (- x y) 2))) (/ (+ (cos x) (cos y)) 2)]
   [sum-atan-rev (atan2 (+ x y) (- 1 (* x y))) (+ (atan x) (atan y))]
   [sqr-cos-a-rev (+ 1/2 (* 1/2 (cos (* 2 x)))) (* (cos x) (cos x))]
   [sqr-sin-a-rev (- 1/2 (* 1/2 (cos (* 2 x)))) (* (sin x) (sin x))]
-  [cos-mult-rev (/ (+ (cos (+ x y)) (cos (- x y))) 2) (* (cos x) (cos y))]
-  [sin-mult-rev (/ (- (cos (- x y)) (cos (+ x y))) 2) (* (sin x) (sin y))]
-  [sin-cos-mult-rev (/ (+ (sin (- x y)) (sin (+ x y))) 2) (* (sin x) (cos y))])
+  [cos-mult-rev (+ (cos (+ x y)) (cos (- x y))) (* 2 (* (cos x) (cos y)))]
+  [sin-mult-rev (- (cos (- x y)) (cos (+ x y))) (* 2 (* (sin x) (sin y)))]
+  [sin-cos-mult-rev (+ (sin (- x y)) (sin (+ x y))) (* 2 (* (sin x) (cos y)))])
 
 (define-rules trigonometry
   [cos-asin (cos (asin x)) (sqrt (- 1 (* x x)))]
@@ -554,8 +554,8 @@
   [cos-asin-rev (sqrt (- 1 (* x x))) (cos (asin x))]
   [sin-atan-rev (/ x (sqrt (+ 1 (* x x)))) (sin (atan x))]
   [sin-acos-rev (sqrt (- 1 (* x x))) (sin (acos x))]
-  [acos-half-asin-rev (* 2 (asin (sqrt (/ (- 1 x) 2)))) (acos x)]
-  [acos-half-acos-rev (* 2 (acos (sqrt (/ (+ 1 x) 2)))) (acos x)])
+  [acos-half-asin-rev (asin (sqrt (/ (- 1 x) 2))) (/ (acos x) 2)]
+  [acos-half-acos-rev (acos (sqrt (/ (+ 1 x) 2))) (/ (acos x) 2)])
 
 (define-rules trigonometry
   [quarter-pi-atan (/ (PI) 4) (atan 1)]
@@ -581,10 +581,8 @@
   [sinh---cosh (- (cosh x) (sinh x)) (exp (neg x))])
 
 (define-rules hyperbolic
-  [tanh-def-b-rev (/ (- (exp (* 2 x)) 1) (+ (exp (* 2 x)) 1)) (tanh x)]
-  [tanh-def-c-rev (/ (- 1 (exp (* -2 x))) (+ 1 (exp (* -2 x)))) (tanh x)]
-  [sinh-def-rev (/ (- (exp x) (exp (neg x))) 2) (sinh x)]
-  [cosh-def-rev (/ (+ (exp x) (exp (neg x))) 2) (cosh x)]
+  [tanh-def-b-rev (/ (- (exp x) 1) (+ (exp x) 1)) (tanh (/ x 2))]
+  [tanh-def-c-rev (/ (- 1 (exp x)) (+ 1 (exp x))) (tanh (/ x -2))]
   [sinh-+-cosh-rev (exp x) (+ (cosh x) (sinh x))]
   [sinh---cosh-rev (exp (neg x)) (- (cosh x) (sinh x))])
 
