@@ -14,6 +14,7 @@
             [`(acos ,x) (sow `(< 1 (fabs ,x)))]
             [`(acosh ,x) (sow `(< ,x 1))]
             [`(asin ,x) (sow `(< 1 (fabs ,x)))]
+            [`(atan2 ,y ,x) (sow `(and (== ,y 0) (== ,x 0)))]
             [`(atanh ,x) (sow `(<= 1 (fabs ,x)))]
             [`(fmod ,x ,y) (sow `(== ,y 0))]
             [`(lgamma ,x) (sow `(and (<= ,x 0) (integer? ,x)))]
@@ -122,7 +123,14 @@
     [`(< (+ ,x (sqrt (+ (* ,x ,x) 1))) 0) '(FALSE)]
     [`(< (+ ,x (sqrt (- (* ,x ,x) 1))) 0) `(<= x -1)]
 
-    [`(< 1 (fabs (,(or 'cos 'sin) x))) '(FALSE)]
+    [`(< 1 (fabs (,(or 'cos 'sin 'tanh) ,_))) '(FALSE)]
+    [`(< (+ (* ,x ,x) (* ,y ,y)) 0) '(FALSE)]
+    [`(== (+ (* ,x ,x) (* ,y ,y)) 0) `(and (== ,y 0) (== ,x 0))]
+    [`(== (cos (atan2 ,y ,x)) 0) `(== ,x 0)]
+    [`(and (== ,x ,(? number? a)) (== ,x ,(? number? b)))
+     (if (= a b)
+         `(== ,x ,a)
+         '(FALSE))]
 
     [`(== (/ (+ 1 ,x) (- 1 ,x)) 0) `(== ,x -1)]
     [`(< (/ (+ 1 ,x) (- 1 ,x)) 0) `(< 1 (fabs x))]
@@ -168,6 +176,11 @@
 
 (define soundness-proofs
   '((pow-plus (implies (< b -1) (< b 0)))
+    (log-tan (implies (== (cos (* 2 x)) 1) (== (sin x) 0))
+             (implies (== (cos (* 2 x)) -1) (== (cos x) 0)))
+    (2-atan-fabs (implies (< 1 (fabs (/ (- 1 (* x x)) (+ 1 (* x x))))) (FALSE)))
+    (sum-atan (implies (and (== (+ x y) 0) (== (* x y) 1)) (FALSE)))
+    (diff-atan (implies (and (== (- x y) 0) (== (* x y) -1)) (FALSE)))
     (pow-sqr (implies (even-denominator? (* 2 b)) (even-denominator? b)))
     (hang-0p-tan (implies (== (cos (/ a 2)) 0) (== (cos a) -1)))
     (hang-0p-tan-rev (implies (== (cos a) -1) (== (cos (/ a 2)) 0)))
