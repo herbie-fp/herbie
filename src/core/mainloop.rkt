@@ -156,9 +156,9 @@
                    [i (in-naturals)])
         (hash-ref! starts (val-idx (get-starting-expr altn)) i)))
     (define evaluate (compile-block block (map alt-expr alts)))
-    (define outputs (make-vector n))
+    (define cache (make-vector n))
     (for ([point (in-vector (pcontext-points (*pcontext*)))])
-      (evaluate point outputs)
+      (define outputs (evaluate point cache))
       (define splits (make-hash))
       (for ([rep (in-vector representatives)]
             [out (in-vector outputs)]
