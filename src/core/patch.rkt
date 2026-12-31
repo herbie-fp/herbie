@@ -67,15 +67,14 @@
 
 (define (run-taylor altns global-block spec-block reducer)
   (timeline-event! 'series)
+  ;; The same approximation (especially zero) can replace different subexpressions.
   (define (taylor-key x)
-    (taylor-approx-impl-spec x))
-  (define (approx-key x)
-    (approx-impl (val-def (alt-expr x))))
+    (cons (taylor-approx-impl-spec x) (alt-expr (taylor-approx-prev x))))
 
   (define approxs
     (remove-duplicates (taylor-alts altns global-block spec-block reducer) #:key taylor-key))
   (define approxs*
-    (remove-duplicates (run-lowering approxs global-block spec-block) #:key approx-key))
+    (remove-duplicates (run-lowering approxs global-block spec-block) #:key candidate-key))
   (timeline-push! 'inputs (block->jsexpr global-block spec-block (map alt-expr altns)))
   (timeline-push! 'outputs (block->jsexpr global-block spec-block (map alt-expr approxs*)))
   (timeline-push! 'count (length altns) (length approxs*))
@@ -206,6 +205,9 @@
     [(list) (alt-expr altn)]
     [(list prev) (get-starting-expr prev)]))
 
+(define (candidate-key altn)
+  (cons (alt-expr altn) (get-starting-expr altn)))
+
 (define (generate-candidates block vs spec-block reducer)
   ; Starting alternatives
   (define start-altns
@@ -229,5 +231,4 @@
         (run-rr start-altns block spec-block)
         '()))
 
-  (remove-duplicates (append evaluations rewritten approximations)
-                     #:key (λ (altn) (cons (alt-expr altn) (get-starting-expr altn)))))
+  (remove-duplicates (append evaluations rewritten approximations) #:key candidate-key))
