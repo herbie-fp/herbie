@@ -22,14 +22,15 @@
 (define (make-progs-interpreter tvec rootvec args vregs)
   (define rootlen (vector-length rootvec))
   (define vregs-len (vector-length tvec))
-  (define (compiled-prog args*)
+  (define (compiled-prog args* [outputs (make-vector rootlen)])
     (vector-copy! args 0 args*)
     (for ([thunk (in-vector tvec)]
           [n (in-range vregs-len)])
       (vector-set! vregs n (thunk)))
-    (for/vector #:length rootlen
-                ([root (in-vector rootvec)])
-      (vector-ref vregs root)))
+    (for ([root (in-vector rootvec)]
+          [i (in-naturals)])
+      (vector-set! outputs i (vector-ref vregs root)))
+    outputs)
   compiled-prog)
 
 (define (make-thunk op argidxs regs)
