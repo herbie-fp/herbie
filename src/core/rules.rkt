@@ -539,6 +539,7 @@
   [asin-neg (asin (neg x)) (neg (asin x))]
   [acos-neg (acos (neg x)) (- (PI) (acos x))]
   [atan-neg (atan (neg x)) (neg (atan x))]
+  [2-atan-fabs (* 2 (atan (fabs x))) (acos (/ (- 1 (* x x)) (+ 1 (* x x))))]
   [acos-half-asin (acos x) (* 2 (asin (sqrt (/ (- 1 x) 2))))]
   [acos-half-acos (acos x) (* 2 (acos (sqrt (/ (+ 1 x) 2))))])
 
@@ -556,6 +557,17 @@
   [sin-acos-rev (sqrt (- 1 (* x x))) (sin (acos x))]
   [acos-half-asin-rev (* 2 (asin (sqrt (/ (- 1 x) 2)))) (acos x)]
   [acos-half-acos-rev (* 2 (acos (sqrt (/ (+ 1 x) 2)))) (acos x)])
+
+(define-rules trigonometry
+  [asin-atan2 (asin x) (atan2 x (sqrt (- 1 (* x x))))]
+  [acos-atan2 (acos x) (atan2 (sqrt (- 1 (* x x))) x)]
+  [atan-atan2 (atan x) (atan2 x 1)]
+  [asin-atan2-rev (atan2 x (sqrt (- 1 (* x x)))) (asin x)]
+  [acos-atan2-rev (atan2 (sqrt (- 1 (* x x))) x) (acos x)]
+  [atan-atan2-rev (atan2 x 1) (atan x)]
+  [sin-atan2 (sin (atan2 y x)) (/ y (sqrt (+ (* x x) (* y y))))]
+  [cos-atan2 (cos (atan2 y x)) (/ x (sqrt (+ (* x x) (* y y))))]
+  [tan-atan2 (tan (atan2 y x)) (/ y x)])
 
 (define-rules trigonometry
   [quarter-pi-atan (/ (PI) 4) (atan 1)]
@@ -638,6 +650,21 @@
   [cosh-neg-rev (cosh x) (cosh (neg x))]
   [sinh-neg-rev (neg (sinh x)) (sinh (neg x))])
 
+; Gudermannian identities
+(define-rules hyperbolic
+  [atan-sinh (atan (sinh x)) (asin (tanh x))]
+  [asin-tanh (asin (tanh x)) (atan (sinh x))]
+  [log-tan (log (tan x)) (neg (atanh (cos (* 2 x))))])
+
+(define-rules hyperbolic
+  [asinh-sinh (asinh (sinh x)) x]
+  [acosh-cosh (acosh (cosh x)) (fabs x)]
+  [atanh-tanh (atanh (tanh x)) x]
+  [asinh-neg (asinh (neg x)) (neg (asinh x))]
+  [atanh-neg (atanh (neg x)) (neg (atanh x))]
+  [asinh-neg-rev (neg (asinh x)) (asinh (neg x))]
+  [atanh-neg-rev (neg (atanh x)) (atanh (neg x))])
+
 (define-rules hyperbolic
   [asinh-def (asinh x) (log (+ x (sqrt (+ (* x x) 1))))]
   [acosh-def (acosh x) (log (+ x (sqrt (- (* x x) 1))))]
@@ -654,7 +681,7 @@
 
 (define-rules hyperbolic
   [asinh-def-rev (log (+ x (sqrt (+ (* x x) 1)))) (asinh x)]
-  [atanh-def-rev (/ (log (/ (+ 1 x) (- 1 x))) 2) (atanh x)]
+  [atanh-undef (log (/ (+ 1 x) (- 1 x))) (* 2 (atanh x))]
   [acosh-def-rev (log (+ x (sqrt (- (* x x) 1)))) (acosh x)]
   [tanh-asinh-rev (/ x (sqrt (+ 1 (* x x)))) (tanh (asinh x))]
   [cosh-asinh-rev (sqrt (+ (* x x) 1)) (cosh (asinh x))]
