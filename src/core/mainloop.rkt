@@ -149,7 +149,7 @@
     ;; Each group is represented by its first index. Split only when a
     ;; point distinguishes two patches that agreed on all earlier points.
     (define n (length alts))
-    (define starts (make-hasheqv))
+    (define starts (make-hasheq))
     (define representatives
       (for/vector #:length n
                   ([altn (in-list alts)]
@@ -175,7 +175,7 @@
           alt1
           alt2))
 
-    (define groups (make-hasheqv))
+    (define groups (make-hasheq))
     (for ([altn (in-list alts)]
           [rep (in-vector representatives)])
       (define prev (hash-ref groups rep #f))
