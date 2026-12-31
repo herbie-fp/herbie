@@ -182,7 +182,6 @@
   [add-to-fraction-rev (/ (+ (* c a) b) a) (+ c (/ b a))]
   [sub-to-fraction (- c (/ b a)) (/ (- (* c a) b) a)]
   [sub-to-fraction-rev (/ (- (* c a) b) a) (- c (/ b a))]
-  [common-denominator (+ (/ a b) (/ c d)) (/ (+ (* a d) (* c b)) (* b d))]
   [div-sub-halving (/ (- a b) (- c d)) (/ (- (* 1/2 a) (* 1/2 b)) (- (* 1/2 c) (* 1/2 d)))])
 
 (define-rules polynomials
@@ -217,8 +216,6 @@
   [div-add (/ (+ a b) c) (+ (/ a c) (/ b c))]
   [div-add-rev (+ (/ a c) (/ b c)) (/ (+ a b) c)]
   [sub-div (- (/ a c) (/ b c)) (/ (- a b) c)]
-  [frac-add (+ (/ a b) (/ c d)) (/ (+ (* a d) (* b c)) (* b d))]
-  [frac-sub (- (/ a b) (/ c d)) (/ (- (* a d) (* b c)) (* b d))]
   [frac-times (* (/ a b) (/ c d)) (/ (* a c) (* b d))]
   [frac-2neg (/ a b) (/ (neg a) (neg b))]
   [frac-2neg-rev (/ (neg a) (neg b)) (/ a b)])
