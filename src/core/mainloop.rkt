@@ -4,6 +4,7 @@
          "../utils/common.rkt"
          "../utils/timeline.rkt"
          "../syntax/platform.rkt"
+         "../syntax/float.rkt"
          "../syntax/syntax.rkt"
          "../syntax/types.rkt"
          "alt-table.rkt"
@@ -142,7 +143,7 @@
     [_ #f]))
 
 ;; Converts a patch to full alt with valid history
-(define (reconstruct! starting-alts new-alts)
+(define (reconstruct! table starting-alts new-alts)
   (timeline-event! 'reconstruct)
 
   (define (group-equivalent-alts alts)
@@ -234,20 +235,88 @@
   (timeline-push! 'count (length new-alts) (length new-alts*))
   (define grouped-alts (group-by get-starting-expr new-alts*))
 
-  (remove-duplicates
-   (for*/list ([start-alts (in-list grouped-alts)]
-               [can-refer (in-value (compute-referrers parents (get-starting-expr (car start-alts))))]
-               [altn (in-list start-alts)]
-               [full-altn (in-list starting-alts)]
-               #:when (hash-has-key? can-refer (val-idx (alt-expr full-altn))))
-     (reconstruct-alt altn full-altn can-refer))
-   #:key (compose val-idx alt-expr)))
+  ;; Number the Cartesian products in reconstruction order, without
+  ;; allocating pairs. Each patch at a site affects the same roots.
+  (define count 0)
+  (define groups
+    (for/list ([patches (in-list grouped-alts)])
+      (define refs (compute-referrers parents (get-starting-expr (car patches))))
+      (define originals
+        (for/list ([a (in-list starting-alts)]
+                   #:when (hash-has-key? refs (val-idx (alt-expr a))))
+          a))
+      (define start count)
+      (set! count (+ count (* (length patches) (length originals))))
+      (list start patches originals)))
+
+  (define (evaluate pctx score!)
+    (define roots (map alt-expr starting-alts))
+    (define error-bits (repr-error (block-repr-of (car roots))))
+    (define-values (reset! schedule register regs)
+      (compile-patches block (append roots (map alt-expr new-alts*))))
+    (define cost (alt-block-costs block))
+    (define sites
+      (for/list ([group (in-list groups)]
+                 #:when (pair? (third group)))
+        (match-define (list start alts originals) group)
+        (define site (get-starting-expr (car alts)))
+        (define refs (compute-referrers parents site))
+        (define-values (run! restore!) (schedule refs))
+        (define affected (map alt-expr originals))
+        (define results (map register affected))
+        (define width (length results))
+        (define patches (map alt-expr alts))
+        ;; Ignore changes in DAG sharing during screening. Survivors get
+        ;; exact costs after reconstruction, before entering the alt table.
+        (define before (cost site))
+        (define originals-costs (map cost affected))
+        (define costs
+          (for*/vector #:length (* width (length patches))
+                       ([after (in-list (map cost patches))]
+                        [original (in-list originals-costs)])
+            (+ (- original before) after)))
+        (define replacements (map register patches))
+        (define errors (make-vector width))
+        (lambda (i exact)
+          (for ([replacement (in-list replacements)]
+                [base (in-range 0 (vector-length costs) width)])
+            (when (or (run! replacement) (zero? base))
+              (for ([reg (in-list results)]
+                    [k (in-naturals)])
+                (vector-set! errors k (error-bits (vector-ref regs reg) exact))))
+            (for ([err (in-vector errors)]
+                  [j (in-naturals base)])
+              (score! i (+ start j) (vector-ref costs j) err)))
+          (restore!))))
+    (for ([(point exact) (in-pcontext pctx)]
+          [i (in-naturals)])
+      (reset! point)
+      (for ([site (in-list sites)])
+        (site i exact))))
+
+  (timeline-event! 'eval)
+  (define live?
+    (if (or (<= count 4096) (flag-set? 'dump 'intermediates))
+        (const #t)
+        (atab-filter-patches table evaluate)))
+  (define live
+    (for*/list ([group (in-list groups)]
+                #:do [(match-define (list start patches originals) group)
+                      (define width (length originals))
+                      (define refs
+                        (delay
+                          (compute-referrers parents (get-starting-expr (car patches)))))]
+                [(patch i) (in-indexed (in-list patches))]
+                [(orig j) (in-indexed (in-list originals))]
+                #:when (live? (+ start (* i width) j)))
+      (reconstruct-alt patch orig (force refs))))
+  (timeline-push! 'count count (length live))
+  (remove-duplicates live #:key (compose val-idx alt-expr)))
 
 ;; Finish iteration
 (define (finalize-iter! table picked-alts patched spec-block)
   (when (flag-set? 'dump 'intermediates)
     (dump-intermediates! (*global-block*) patched spec-block))
-  (timeline-event! 'eval)
   (define orig-all-alts (atab-active-alts table))
   (define orig-fresh-alts (atab-not-done-alts table))
   (define orig-done-alts (set-subtract orig-all-alts (atab-not-done-alts table)))
@@ -298,7 +367,7 @@
   (define vs* (block-reachable (*global-block*) vs))
 
   (define results (generate-candidates (*global-block*) vs* global-spec-block spec-reducer))
-  (define patched (reconstruct! pending-alts results))
+  (define patched (reconstruct! table* pending-alts results))
   (finalize-iter! table* pending-alts patched global-spec-block))
 
 (define (make-regime! block alts initial-v spec-block)

@@ -15,6 +15,7 @@
                        (atab-active-alts (alt-table? . -> . (listof alt?)))
                        (atab-all-alts (alt-table? . -> . (listof alt?)))
                        (atab-not-done-alts (alt-table? . -> . (listof alt?)))
+                       (atab-filter-patches (alt-table? procedure? . -> . procedure?))
                        (atab-eval-altns (alt-table? block? (listof alt?) . -> . (values any/c any/c)))
                        (atab-add-altns (alt-table? (listof alt?) any/c any/c . -> . alt-table?))
                        (atab-set-picked (alt-table? (listof alt?) . -> . alt-table?))
@@ -190,9 +191,32 @@
                [alt->done? (hash-remove* alt->done? altns)]
                [alt->cost (hash-remove* alt->cost altns)]))
 
+;; Stream one point at a time, retaining all frontier ties for set cover.
+(define (atab-filter-patches atab evaluate)
+  (define curves (vector-copy (alt-table-point-idx->alts atab)))
+  (define (score! i patch cost err)
+    (define curve (vector-ref curves i))
+    (unless (for/or ([pt (in-list curve)])
+              (and (<= (pareto-point-error pt) err)
+                   (<= (pareto-point-cost pt) cost)
+                   (or (< (pareto-point-error pt) err) (< (pareto-point-cost pt) cost))))
+      (define pt (pareto-point cost err (list patch)))
+      (vector-set! curves i (pareto-union (list pt) curve))))
+  (evaluate (alt-table-pcontext atab) score!)
+  (define live
+    (for*/hasheq ([curve (in-vector curves)]
+                  [pt (in-list curve)]
+                  [key (in-list (pareto-point-data pt))])
+      (values key #t)))
+  (lambda (key) (hash-has-key? live key)))
+
 (define (atab-eval-altns atab block altns)
   (define vs (map alt-expr altns))
-  (define errss (block-errors block vs (alt-table-pcontext atab)))
+  ;; The existing frontier may dominate every patch.
+  (define errss
+    (if (null? vs)
+        '()
+        (block-errors block vs (alt-table-pcontext atab))))
   (define costs (map (alt-block-costs block) vs))
   (values errss costs))
 
