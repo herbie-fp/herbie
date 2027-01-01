@@ -221,10 +221,11 @@
     option.</dd>
 
     <dt><code>generate:taylor</code></dt>
-    <dd>This option, on by default, uses series expansion to generate
-    candidate programs. If turned off, Herbie will not use series
-    expansion, which may help accuracy in some ranges while leaving
-    Herbie unable to solve certain under- and overflow issues.</dd>
+    <dd>This option, on by default, generates approximate replacements
+    for subexpressions. With one real input, Herbie tries Taylor series.
+    With multiple real inputs, it tries simpler expressions such as one
+    term of a sum or a constant in place of a quotient. Turning this off
+    does not disable Taylor covers during preprocessing.</dd>
 
     <dt><code>generate:evaluate</code></dt>
     <dd>This option, on by default, uses arbitrary-precision

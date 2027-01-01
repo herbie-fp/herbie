@@ -33,49 +33,76 @@
   (define spec-vs (block-to-spec! global-block spec-block vs))
   (define free-vars (map (block-free-vars spec-block) spec-vs))
 
-  (reap [sow]
-        (parameterize ([reduce reducer] ;; reduces over spec-block
-                       [add (λ (x) (block-add! spec-block x))]) ;; adds to spec-block
-          ;; Zero expansion
-          (for ([spec-v (in-list spec-vs)]
+  (reap
+   [sow]
+   (parameterize ([reduce reducer] ;; reduces over spec-block
+                  [add (λ (x) (block-add! spec-block x))]) ;; adds to spec-block
+     ;; Zero expansion
+     (for ([spec-v (in-list spec-vs)]
+           [repr (in-list reprs)]
+           [altn (in-list altns)]
+           #:when (equal? (representation-type repr) 'real))
+       (define genexpr0 (block-add! spec-block 0))
+       (sow (taylor-approx spec-v repr genexpr0 'zero 'undef-var -1 altn)))
+
+     (match vars
+       [(list var)
+        (define series (taylor-coefficients spec-block spec-vs vars taylor-transforms))
+        (for ([coeffs (in-list series)]
+              [transform (in-list taylor-transforms)])
+          (match-define (list name f finv) transform)
+          (define timeline-stop! (timeline-start! 'series (~a var) (~a name)))
+          (define genexprs (approximate coeffs spec-block var #:transform (cons f finv)))
+          (for ([genexpr (in-list genexprs)]
+                [spec-v (in-list spec-vs)]
                 [repr (in-list reprs)]
                 [altn (in-list altns)]
-                #:when (equal? (representation-type repr) 'real))
-            (define genexpr0 (block-add! spec-block 0))
-            (sow (taylor-approx spec-v repr genexpr0 'zero 'undef-var -1 altn)))
-
-          ;; Taylor expansions
-          ;; List<List<(cons offset coeffs)>>
-          (define taylor-coeffs (taylor-coefficients spec-block spec-vs vars taylor-transforms))
-          (define idx 0)
-          (for* ([var (in-list vars)]
-                 [transform-type taylor-transforms])
-            (match-define (list name f finv) transform-type)
-            (define timeline-stop! (timeline-start! 'series (~a var) (~a name)))
-            (define taylor-coeffs* (list-ref taylor-coeffs idx))
-            (define genexprs (approximate taylor-coeffs* spec-block var #:transform (cons f finv)))
-            (for ([genexpr (in-list genexprs)]
-                  [spec-v (in-list spec-vs)]
-                  [repr (in-list reprs)]
-                  [altn (in-list altns)]
-                  [fv (in-list free-vars)]
-                  #:when (set-member? fv var)) ;; check whether var exists in expr at all
-              (for ([i (in-range (*taylor-order-limit*))])
-                (sow (taylor-approx spec-v repr (genexpr) name var i altn))))
-            (set! idx (add1 idx))
-            (timeline-stop!)))))
+                [fv (in-list free-vars)]
+                #:when (set-member? fv var))
+            (for ([i (in-range (*taylor-order-limit*))])
+              (sow (taylor-approx spec-v repr (genexpr) name var i altn))))
+          (timeline-stop!))]
+       [_
+        ;; Try simple limits directly instead of expanding in each variable.
+        (for ([v (in-list spec-vs)]
+              [repr (in-list reprs)]
+              [altn (in-list altns)]
+              [fv (in-list free-vars)]
+              #:when (equal? (representation-type repr) 'real))
+          (define (emit expr)
+            (sow (taylor-approx v repr (block-add! spec-block expr) 'projection 'undef-var -1 altn)))
+          (match (val-def v)
+            [(list (and op (or '+ '-)) left right)
+             (match (val-def (reducer v))
+               [(? number? n) (emit n)]
+               [(list 'neg (app val-def (? number? n))) (emit (- n))]
+               [_ (void)])
+             (emit left)
+             (emit (if (eq? op '+)
+                       right
+                       `(neg ,right)))]
+            [(list '/ _ _)
+             (emit 1)
+             (emit -1)
+             (for ([var (in-list vars)]
+                   #:when (set-member? fv var))
+               (emit var))]
+            [_ (void)]))]))))
 
 (define (run-taylor altns global-block spec-block reducer)
   (timeline-event! 'series)
   (define (taylor-key x)
-    (taylor-approx-impl-spec x))
-  (define (approx-key x)
-    (approx-impl (val-def (alt-expr x))))
-
+    (define spec (taylor-approx-spec x))
+    ;; Quotients share the same short list of limits. Keep each site so
+    ;; substituting 1 in one quotient doesn't suppress it at every other one.
+    (cons (and (memq (taylor-approx-name x) '(zero projection))
+               (match (val-def spec)
+                 [(list '/ _ _) spec]
+                 [_ #f]))
+          (taylor-approx-impl-spec x)))
   (define approxs
     (remove-duplicates (taylor-alts altns global-block spec-block reducer) #:key taylor-key))
-  (define approxs*
-    (remove-duplicates (run-lowering approxs global-block spec-block) #:key approx-key))
+  (define approxs* (remove-duplicates (run-lowering approxs global-block spec-block) #:key alt-expr))
   (timeline-push! 'inputs (block->jsexpr global-block spec-block (map alt-expr altns)))
   (timeline-push! 'outputs (block->jsexpr global-block spec-block (map alt-expr approxs*)))
   (timeline-push! 'count (length altns) (length approxs*))

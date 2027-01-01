@@ -163,9 +163,13 @@
     ["taylor"
      (define-values (prev pt var order)
        (apply values (map (curry hash-ref json) '(prev pt var order))))
+     (define description
+       (match pt
+         ["projection" "Approximated a subexpression with a simpler expression"]
+         ["zero" "Replaced a subexpression with zero"]
+         [_ (format "Taylor expanded in ~a around ~a to order ~a" var pt order)]))
      `(,@(render-history prev repr cache)
-       (li (p "Taylor expanded in " ,var " around " ,pt " to order " ,(~a order))
-           (div ((class "math")) "\\[\\leadsto " ,(program->tex) "\\]")))]
+       (li (p ,description) (div ((class "math")) "\\[\\leadsto " ,(program->tex) "\\]")))]
 
     ["evaluate"
      (define prev (hash-ref json 'prev))
