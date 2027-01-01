@@ -206,7 +206,7 @@
     [(list) (alt-expr altn)]
     [(list prev) (get-starting-expr prev)]))
 
-(define (generate-candidates block vs spec-block reducer)
+(define (generate-candidates block vs spec-block reducer need-series?)
   ; Starting alternatives
   (define start-altns
     (for/list ([v vs])
@@ -219,7 +219,7 @@
 
   ; Series expand
   (define approximations
-    (if (flag-set? 'generate 'taylor)
+    (if (and need-series? (flag-set? 'generate 'taylor))
         (run-taylor start-altns block spec-block reducer)
         '()))
 

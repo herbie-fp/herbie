@@ -297,7 +297,15 @@
   (define vs (map alt-expr pending-alts))
   (define vs* (block-reachable (*global-block*) vs))
 
-  (define results (generate-candidates (*global-block*) vs* global-spec-block spec-reducer))
+  ;; Array error sums 1 + ULP distance across leaves before taking log2.
+  (define (slots repr)
+    (if (array-representation? repr)
+        (for/sum ([slot (in-list (array-representation-slots repr))]) (slots slot))
+        1))
+  (define floor-bits (log (slots (context-repr (*context*))) 2))
+  (define need-series? (> (errors-score (atab-min-errors table)) (+ floor-bits 1)))
+  (define results
+    (generate-candidates (*global-block*) vs* global-spec-block spec-reducer need-series?))
   (define patched (reconstruct! pending-alts results))
   (finalize-iter! table* pending-alts patched global-spec-block))
 
