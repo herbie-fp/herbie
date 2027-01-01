@@ -45,49 +45,70 @@
        (define genexpr0 (block-add! spec-block 0))
        (sow (taylor-approx spec-v repr genexpr0 'zero 'undef-var -1 altn)))
 
-     (match vars
-       [(list var)
-        (define series (taylor-coefficients spec-block spec-vs vars taylor-transforms))
-        (for ([coeffs (in-list series)]
-              [transform (in-list taylor-transforms)])
-          (match-define (list name f finv) transform)
-          (define timeline-stop! (timeline-start! 'series (~a var) (~a name)))
-          (define genexprs (approximate coeffs spec-block var #:transform (cons f finv)))
-          (for ([genexpr (in-list genexprs)]
-                [spec-v (in-list spec-vs)]
-                [repr (in-list reprs)]
-                [altn (in-list altns)]
-                [fv (in-list free-vars)]
-                #:when (set-member? fv var))
-            (for ([i (in-range (*taylor-order-limit*))])
-              (sow (taylor-approx spec-v repr (genexpr) name var i altn))))
-          (timeline-stop!))]
-       [_
-        ;; Try simple limits directly instead of expanding in each variable.
-        (for ([v (in-list spec-vs)]
-              [repr (in-list reprs)]
-              [altn (in-list altns)]
-              [fv (in-list free-vars)]
-              #:when (equal? (representation-type repr) 'real))
-          (define (emit expr)
-            (sow (taylor-approx v repr (block-add! spec-block expr) 'projection 'undef-var -1 altn)))
-          (match (val-def v)
-            [(list (and op (or '+ '-)) left right)
-             (match (val-def (reducer v))
-               [(? number? n) (emit n)]
-               [(list 'neg (app val-def (? number? n))) (emit (- n))]
-               [_ (void)])
-             (emit left)
-             (emit (if (eq? op '+)
-                       right
-                       `(neg ,right)))]
-            [(list '/ _ _)
-             (emit 1)
-             (emit -1)
-             (for ([var (in-list vars)]
-                   #:when (set-member? fv var))
-               (emit var))]
-            [_ (void)]))]))))
+     ;; Dropping a term misses the first surviving correction when two
+     ;; leading terms cancel. Keep the surrounding scale in the expansion,
+     ;; e.g. expand (exp(x) - 1) / x together rather than just exp(x) - 1.
+     (define (nonlinear? v)
+       (match (val-def v)
+         [(list (or 'sqrt 'exp 'log 'sin 'cos 'tan 'pow) _ ...) #t]
+         [_ #f]))
+     (define cancellation?
+       (block-recurse spec-block
+                      (lambda (v recur)
+                        (match (val-def v)
+                          [(list (or '+ '-) l r) (or (nonlinear? l) (nonlinear? r))]
+                          [(list (or '* '/) l r) (or (recur l) (recur r))]
+                          [_ #f]))))
+     (define unary? (= (length vars) 1))
+     (for ([var (in-list vars)])
+       (define-values (specs types starts)
+         (for/lists (specs types starts)
+                    ([v (in-list spec-vs)] [repr (in-list reprs)]
+                                           [altn (in-list altns)]
+                                           [fv (in-list free-vars)]
+                                           #:when (and (set-member? fv var)
+                                                       (or unary? (cancellation? v))))
+                    (values v repr altn)))
+       (unless (null? specs)
+         (define series (taylor-coefficients spec-block specs (list var) taylor-transforms))
+         (for ([coeffs (in-list series)]
+               [transform (in-list taylor-transforms)])
+           (match-define (list name f finv) transform)
+           (define timeline-stop! (timeline-start! 'series (~a var) (~a name)))
+           (define genexprs (approximate coeffs spec-block var #:transform (cons f finv)))
+           (for ([genexpr (in-list genexprs)]
+                 [spec-v (in-list specs)]
+                 [repr (in-list types)]
+                 [altn (in-list starts)])
+             (for ([i (in-range (*taylor-order-limit*))])
+               (sow (taylor-approx spec-v repr (genexpr) name var i altn))))
+           (timeline-stop!))))
+     (unless unary?
+       ;; Try simple limits directly instead of expanding in each variable.
+       (for ([v (in-list spec-vs)]
+             [repr (in-list reprs)]
+             [altn (in-list altns)]
+             [fv (in-list free-vars)]
+             #:when (equal? (representation-type repr) 'real))
+         (define (emit expr)
+           (sow (taylor-approx v repr (block-add! spec-block expr) 'projection 'undef-var -1 altn)))
+         (match (val-def v)
+           [(list (and op (or '+ '-)) left right)
+            (match (val-def (reducer v))
+              [(? number? n) (emit n)]
+              [(list 'neg (app val-def (? number? n))) (emit (- n))]
+              [_ (void)])
+            (emit left)
+            (emit (if (eq? op '+)
+                      right
+                      `(neg ,right)))]
+           [(list '/ _ _)
+            (emit 1)
+            (emit -1)
+            (for ([var (in-list vars)]
+                  #:when (set-member? fv var))
+              (emit var))]
+           [_ (void)]))))))
 
 (define (run-taylor altns global-block spec-block reducer)
   (timeline-event! 'series)

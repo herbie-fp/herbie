@@ -224,7 +224,8 @@
     <dd>This option, on by default, generates approximate replacements
     for subexpressions. With one real input, Herbie tries Taylor series.
     With multiple real inputs, it tries simpler expressions such as one
-    term of a sum or a constant in place of a quotient. Turning this off
+    term of a sum or a constant in place of a quotient. It also tries
+    series where terms involving nonlinear functions may cancel. Turning this off
     does not disable Taylor covers during preprocessing.</dd>
 
     <dt><code>generate:evaluate</code></dt>
