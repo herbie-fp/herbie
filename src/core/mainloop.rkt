@@ -252,7 +252,7 @@
   (define (evaluate pctx score!)
     (define roots (map alt-expr starting-alts))
     (define error-bits (repr-error (block-repr-of (car roots))))
-    (define-values (reset! schedule register regs)
+    (define-values (reset! schedule regs)
       (compile-patches block (append roots (map alt-expr new-alts*))))
     (define cost (alt-block-costs block))
     (define sites
@@ -263,7 +263,7 @@
         (define refs (compute-referrers parents site))
         (define-values (run! restore!) (schedule refs))
         (define affected (map alt-expr originals))
-        (define results (map register affected))
+        (define results (map val-idx affected))
         (define width (length results))
         (define patches (map alt-expr alts))
         ;; Ignore changes in DAG sharing during screening. Survivors get
@@ -275,7 +275,7 @@
                        ([after (in-list (map cost patches))]
                         [original (in-list originals-costs)])
             (+ (- original before) after)))
-        (define replacements (map register patches))
+        (define replacements (map val-idx patches))
         (define errors (make-vector width))
         (lambda (i exact)
           (for ([replacement (in-list replacements)]
