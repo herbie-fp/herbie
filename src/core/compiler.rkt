@@ -10,7 +10,7 @@
          "../syntax/block.rkt")
 
 (provide compile-progs
-         compile-patches
+         compile-extensions
          compile-block
          compile-prog)
 
@@ -78,19 +78,22 @@
   (define roots (map register vs))
   (values (dvector->vector out) roots register))
 
-;; The base machine computes all roots and replacements once per point.
-;; Site machines share the registers following it, starting with the patch value.
-(define (compile-patches block vs)
+;; Compile extensions before evaluating. After each call to evaluate, readers
+;; return base values and extensions evaluate roots with one value replaced.
+;; Extensions share scratch registers but never overwrite the base results.
+(define (compile-extensions block vs)
   (define vars (block-vars block))
   (define args (make-vector (length vars)))
   (define regs (make-vector (* 2 (block-length block))))
   (define-values (ops _ register) (block-for-compiler block vs vars args regs))
   (define (evaluate point)
     (vector-copy! args 0 point)
-    (run! ops regs 0)
-    regs)
+    (run! ops regs 0))
+  (define (compile-ref v)
+    (define idx (register v))
+    (lambda () (vector-ref regs idx)))
   (define input (vector-length ops))
-  (define (compile-site site refs roots)
+  (define (compile-extension site refs roots)
     (define out (make-dvector (hash-count refs)))
     (define (emit op)
       (+ input 1 (dvector-add! out op)))
@@ -99,14 +102,18 @@
     (define original (map register roots))
     (define before (register site))
     (define thunks (dvector->vector out))
-    (lambda (x)
-      (cond
-        [(eqv? x (vector-ref regs before)) original]
-        [else
-         (vector-set! regs input x)
-         (run! thunks regs (add1 input))
-         results])))
-  (values evaluate compile-site register))
+    (lambda (x outputs)
+      (define indices
+        (cond
+          [(eqv? x (vector-ref regs before)) original]
+          [else
+           (vector-set! regs input x)
+           (run! thunks regs (add1 input))
+           results]))
+      (for ([idx (in-list indices)]
+            [i (in-naturals)])
+        (vector-set! outputs i (vector-ref regs idx)))))
+  (values evaluate compile-extension compile-ref))
 
 (define (block-tree-size block vs)
   (define (tree-size v recurse)

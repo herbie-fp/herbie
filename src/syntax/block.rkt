@@ -22,6 +22,7 @@
          block-reachable ; Block -> List<Val> -> List<Val>
          block-exprs
          block-recurse
+         block-referrers
          block-recurse-path
          block->jsexpr
          jsexpr->block-exprs
@@ -122,6 +123,27 @@
          (dvector-set! out idx res)
          (dvector-set! visited idx #t)
          res]))))
+
+;; Index parent edges once. Each query returns the indices on paths from
+;; the given roots to a site, including the site itself.
+(define (block-referrers block roots)
+  (define parents (make-vector (block-length block) '()))
+  (define (walk v recurse)
+    (expr-recurse (val-def v)
+                  (lambda (child)
+                    (define i (val-idx child))
+                    (vector-set! parents i (cons (val-idx v) (vector-ref parents i)))
+                    (recurse child)))
+    (void))
+  (for-each (block-recurse block walk) roots)
+  (lambda (site)
+    (define seen (make-hasheq))
+    (define (visit i)
+      (unless (hash-has-key? seen i)
+        (hash-set! seen i #t)
+        (for-each visit (vector-ref parents i))))
+    (visit (val-idx site))
+    seen))
 
 ;; Like block-recurse, but follow only paths from the queried roots to site.
 ;; refs marks the site's ancestors. Without it, indices still let us skip

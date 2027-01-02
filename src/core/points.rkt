@@ -3,6 +3,7 @@
 (require math/flonum
          "../syntax/float.rkt"
          "../syntax/types.rkt"
+         "alternative.rkt"
          "programs.rkt"
          "compiler.rkt")
 
@@ -16,6 +17,8 @@
          pcontext-length
          errors
          block-errors
+         patch-errors
+         block-equivalence-classes
          block-eval
          exprs-errors
          errors-score)
@@ -75,6 +78,64 @@
   (define fn (compile-block block vs))
   (define num-exprs (length vs))
   (generate-errors fn pcontext (block-repr-of (first vs)) num-exprs))
+
+;; Refine initial classes by observed output, keeping only one point in memory.
+;; Each class is represented by the index of its first member.
+(define (block-equivalence-classes block vs pctx keys)
+  (define starts (make-hasheq))
+  (define representatives
+    (for/vector #:length (length vs)
+                ([key (in-list keys)]
+                 [i (in-naturals)])
+      (hash-ref! starts key i)))
+  (define evaluate (compile-block block vs))
+  (define outputs (make-vector (length vs)))
+  (for ([point (in-vector (pcontext-points pctx))])
+    (evaluate point outputs)
+    (define splits (make-hash))
+    (for ([rep (in-vector representatives)]
+          [out (in-vector outputs)]
+          [i (in-naturals)]
+          #:unless (equal? out (vector-ref outputs rep)))
+      (vector-set! representatives i (hash-ref! splits (cons rep out) i))))
+  representatives)
+
+;; Prepare a consumer per patch, then stream it one point's errors in original
+;; order. The vector is reused as soon as the consumer returns.
+(define (patch-errors block groups pctx prepare)
+  (define roots (map alt-expr (remove-duplicates (append-map patch-group-originals groups) eq?)))
+  (define replacements (map alt-expr (append-map patch-group-patches groups)))
+  (define error-bits (repr-error (block-repr-of (car roots))))
+  (define-values (evaluate compile-extension compile-ref)
+    (compile-extensions block (append roots replacements)))
+  (define (compile-group group)
+    (match-define (patch-group site patches originals paths) group)
+    (define run (compile-extension site (paths) (map alt-expr originals)))
+    (define readers (map (compose compile-ref alt-expr) patches))
+    (define consumers
+      (for/list ([patch (in-list patches)])
+        (prepare site patch originals)))
+    (define errors (make-vector (length originals)))
+    (lambda (i exact)
+      (for/fold ([prev #f])
+                ([consume! (in-list consumers)]
+                 [read-value (in-list readers)]
+                 [j (in-naturals)])
+        (define x (read-value))
+        ;; Adjacent replacements often round to the same value.
+        (when (or (zero? j) (not (eqv? x prev)))
+          (run x errors)
+          (for ([out (in-vector errors)]
+                [k (in-naturals)])
+            (vector-set! errors k (error-bits out exact))))
+        (consume! i errors)
+        x)))
+  (define evaluators (map compile-group groups))
+  (for ([(point exact) (in-pcontext pctx)]
+        [i (in-naturals)])
+    (evaluate point)
+    (for ([run (in-list evaluators)])
+      (run i exact))))
 
 (define (block-eval block vs pcontext)
   (define fn (compile-block block vs))

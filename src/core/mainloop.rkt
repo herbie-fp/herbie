@@ -4,7 +4,6 @@
          "../utils/common.rkt"
          "../utils/timeline.rkt"
          "../syntax/platform.rkt"
-         "../syntax/float.rkt"
          "../syntax/syntax.rkt"
          "../syntax/types.rkt"
          "alt-table.rkt"
@@ -12,7 +11,6 @@
          "derivations.rkt"
          "patch.rkt"
          "points.rkt"
-         "compiler.rkt"
          "preprocess.rkt"
          "programs.rkt"
          "regimes.rkt"
@@ -142,175 +140,95 @@
      (car (alt-prevs altn))]
     [_ #f]))
 
-;; Converts a patch to full alt with valid history
+(define (group-equivalent-alts block alts pctx)
+  (define representatives
+    (block-equivalence-classes block
+                               (map alt-expr alts)
+                               pctx
+                               (map (compose val-idx get-starting-expr) alts)))
+  (define block-cost (alt-block-costs block))
+
+  (define (best-alt alt1 alt2)
+    (define cost1 (block-cost (alt-expr alt1)))
+    (define cost2 (block-cost (alt-expr alt2)))
+    (if (or (< cost1 cost2) (and (= cost1 cost2) (val-id<? (alt-expr alt1) (alt-expr alt2))))
+        alt1
+        alt2))
+
+  (define groups (make-hasheq))
+  (for ([altn (in-list alts)]
+        [rep (in-vector representatives)])
+    (define prev (hash-ref groups rep #f))
+    (hash-set! groups
+               rep
+               (if prev
+                   (best-alt altn prev)
+                   altn)))
+
+  ;; The result and start value IDs uniquely identify each group.
+  (define (group<? alt1 alt2)
+    (define result1 (alt-expr alt1))
+    (define result2 (alt-expr alt2))
+    (or (val-id<? result1 result2)
+        (and (= (val-idx result1) (val-idx result2))
+             (val-id<? (get-starting-expr alt1) (get-starting-expr alt2)))))
+
+  (sort (hash-values groups) group<?))
+
+(define (group-patches block patches starting-alts)
+  (define referrers (block-referrers block (map alt-expr starting-alts)))
+  (for/list ([alts (in-list (group-by get-starting-expr patches))]
+             #:do [(define site (get-starting-expr (car alts)))
+                   (define refs (referrers site))
+                   (define originals
+                     (for/list ([a (in-list starting-alts)]
+                                #:when (hash-has-key? refs (val-idx (alt-expr a))))
+                       a))]
+             #:when (pair? originals))
+    (patch-group site alts originals (lambda () (referrers site)))))
+
+;; Replay a patch's history in the original program.
+(define (reconstruct-alt block altn orig can-refer)
+  (define (loop altn)
+    (match altn
+      [(alt start-expr 'patch '()) (values orig start-expr)]
+      [(alt cur-expr event (list prev))
+       (define-values (prev-altn start-expr) (loop prev))
+       (define event*
+         (match event
+           [(list 'evaluate) (list 'evaluate start-expr)]
+           [(list 'taylor name var order) (list 'taylor start-expr name var order)]
+           [(list 'rr input proof) (list 'rr (alt-expr prev) cur-expr input proof)]))
+       (define expr* (block-replace-subexpr block (alt-expr orig) start-expr cur-expr can-refer))
+       (values (alt expr* event* (list prev-altn)) start-expr)]))
+  (define-values (result-alt _) (loop altn))
+  result-alt)
+
 (define (reconstruct! table starting-alts new-alts)
   (timeline-event! 'reconstruct)
-
-  (define (group-equivalent-alts alts)
-    ;; Each group is represented by its first index. Split only when a
-    ;; point distinguishes two patches that agreed on all earlier points.
-    (define starts (make-hasheq))
-    (define representatives
-      (for/vector #:length (length alts)
-                  ([altn (in-list alts)]
-                   [i (in-naturals)])
-        (hash-ref! starts (val-idx (get-starting-expr altn)) i)))
-    (define evaluate (compile-block block (map alt-expr alts)))
-    (define cache (make-vector (length alts)))
-    (for ([point (in-vector (pcontext-points (*pcontext*)))])
-      (define outputs (evaluate point cache))
-      (define splits (make-hash))
-      (for ([rep (in-vector representatives)]
-            [out (in-vector outputs)]
-            [i (in-naturals)]
-            #:unless (equal? out (vector-ref outputs rep)))
-        (vector-set! representatives i (hash-ref! splits (cons rep out) i))))
-
-    (define block-cost (alt-block-costs block))
-
-    (define (best-alt alt1 alt2)
-      (define cost1 (block-cost (alt-expr alt1)))
-      (define cost2 (block-cost (alt-expr alt2)))
-      (if (or (< cost1 cost2) (and (= cost1 cost2) (val-id<? (alt-expr alt1) (alt-expr alt2))))
-          alt1
-          alt2))
-
-    (define groups (make-hasheq))
-    (for ([altn (in-list alts)]
-          [rep (in-vector representatives)])
-      (define prev (hash-ref groups rep #f))
-      (hash-set! groups
-                 rep
-                 (if prev
-                     (best-alt altn prev)
-                     altn)))
-
-    ;; The result and start value IDs uniquely identify each group.
-    (define (group<? alt1 alt2)
-      (define result1 (alt-expr alt1))
-      (define result2 (alt-expr alt2))
-      (or (val-id<? result1 result2)
-          (and (= (val-idx result1) (val-idx result2))
-               (val-id<? (get-starting-expr alt1) (get-starting-expr alt2)))))
-
-    (sort (hash-values groups) group<?))
-
-  (define (compute-referrers parents root)
-    (define seen (make-hasheq))
-    (define (recurse! cur)
-      (unless (hash-has-key? seen cur)
-        (hash-set! seen cur #t)
-        (for-each recurse! (vector-ref parents cur))))
-    (recurse! (val-idx root))
-    seen)
-
-  (define (reconstruct-alt altn orig can-refer)
-    (define (loop altn)
-      (match altn
-        [(alt start-expr 'patch '()) (values orig start-expr)]
-        [(alt cur-expr event (list prev))
-         (define-values (prev-altn start-expr) (loop prev))
-         (define event*
-           (match event
-             [(list 'evaluate) (list 'evaluate start-expr)]
-             [(list 'taylor name var order) (list 'taylor start-expr name var order)]
-             [(list 'rr input proof) (list 'rr (alt-expr prev) cur-expr input proof)]))
-         (define expr* (block-replace-subexpr block (alt-expr orig) start-expr cur-expr can-refer))
-         (values (alt expr* event* (list prev-altn)) start-expr)]))
-    (define-values (result-alt _) (loop altn))
-    result-alt)
-
   (define block (*global-block*))
-  (define parents (make-vector (block-length block) '()))
-  (define (walk-body v recurse)
-    (define idx (val-idx v))
-    (expr-recurse (val-def v)
-                  (lambda (child)
-                    (define child-idx (val-idx child))
-                    (vector-set! parents child-idx (cons idx (vector-ref parents child-idx)))
-                    (recurse child)))
-    (void))
-  (for-each (block-recurse block walk-body) (map alt-expr starting-alts))
-  (define new-alts* (group-equivalent-alts new-alts))
+  (define new-alts* (group-equivalent-alts block new-alts (*pcontext*)))
   (timeline-push! 'count (length new-alts) (length new-alts*))
-  (define grouped-alts (group-by get-starting-expr new-alts*))
-
-  ;; Number the Cartesian products in reconstruction order, without
-  ;; allocating pairs. Each patch at a site affects the same roots.
-  (define count 0)
-  (define groups
-    (for/list ([patches (in-list grouped-alts)])
-      (define refs (compute-referrers parents (get-starting-expr (car patches))))
-      (define originals
-        (for/list ([a (in-list starting-alts)]
-                   #:when (hash-has-key? refs (val-idx (alt-expr a))))
-          a))
-      (define start count)
-      (set! count (+ count (* (length patches) (length originals))))
-      (list start patches originals)))
-
-  (define (evaluate pctx score!)
-    (define roots (map alt-expr starting-alts))
-    (define error-bits (repr-error (block-repr-of (car roots))))
-    (define-values (evaluate-roots compile-site register)
-      (compile-patches block (append roots (map alt-expr new-alts*))))
-    (define cost (alt-block-costs block))
-    (define sites
-      (for/list ([group (in-list groups)]
-                 #:when (pair? (third group)))
-        (match-define (list start alts originals) group)
-        (define site (get-starting-expr (car alts)))
-        (define refs (compute-referrers parents site))
-        (define affected (map alt-expr originals))
-        (define run (compile-site site refs affected))
-        (define width (length affected))
-        (define patches (map alt-expr alts))
-        ;; Ignore changes in DAG sharing during screening. Survivors get
-        ;; exact costs after reconstruction, before entering the alt table.
-        (define before (cost site))
-        (define originals-costs (map cost affected))
-        (define costs
-          (for*/vector #:length (* width (length patches))
-                       ([after (in-list (map cost patches))]
-                        [original (in-list originals-costs)])
-            (+ (- original before) after)))
-        (define replacements (map register patches))
-        (define errors (make-vector width))
-        (lambda (base-regs i exact)
-          (for/fold ([prev #f])
-                    ([replacement (in-list replacements)]
-                     [base (in-range 0 (vector-length costs) width)])
-            (define x (vector-ref base-regs replacement))
-            (when (or (zero? base) (not (eqv? x prev)))
-              (for ([reg (in-list (run x))]
-                    [k (in-naturals)])
-                (vector-set! errors k (error-bits (vector-ref base-regs reg) exact))))
-            (for ([err (in-vector errors)]
-                  [j (in-naturals base)])
-              (score! i (+ start j) (vector-ref costs j) err))
-            x))))
-    (for ([(point exact) (in-pcontext pctx)]
-          [i (in-naturals)])
-      (define regs (evaluate-roots point))
-      (for ([site (in-list sites)])
-        (site regs i exact))))
+  (define groups (group-patches block new-alts* starting-alts))
+  (define count
+    (for/sum ([group (in-list groups)])
+             (* (length (patch-group-patches group)) (length (patch-group-originals group)))))
 
   (timeline-event! 'eval)
   (define live?
     (if (or (<= count 4096) (flag-set? 'dump 'intermediates))
         (const #t)
-        (atab-filter-patches table evaluate)))
+        (atab-filter-patches table block groups)))
   (define live
     (for*/list ([group (in-list groups)]
-                #:do [(match-define (list start patches originals) group)
-                      (define width (length originals))
+                #:do [(match-define (patch-group _ patches originals paths) group)
                       (define refs
                         (delay
-                          (compute-referrers parents (get-starting-expr (car patches)))))]
-                [(patch i) (in-indexed (in-list patches))]
-                [(orig j) (in-indexed (in-list originals))]
-                #:when (live? (+ start (* i width) j)))
-      (reconstruct-alt patch orig (force refs))))
+                          (paths)))]
+                [patch (in-list patches)]
+                [orig (in-list originals)]
+                #:when (live? patch orig))
+      (reconstruct-alt block patch orig (force refs))))
   (timeline-push! 'count count (length live))
   (remove-duplicates live #:key (compose val-idx alt-expr)))
 
