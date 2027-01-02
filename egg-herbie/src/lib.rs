@@ -12,19 +12,23 @@ use std::ffi::{CStr, CString};
 use std::mem::{self, ManuallyDrop};
 use std::os::raw::c_char;
 use std::time::Duration;
-use std::{slice, sync::atomic::Ordering};
+use std::{slice, sync::atomic::Ordering, sync::Arc};
 
 pub struct Context {
     runner: Runner,
     rules: Vec<Rewrite>,
+    costs: Arc<ExtractionCosts>,
 }
 
 // I had to add $(rustc --print sysroot)/lib to LD_LIBRARY_PATH to get linking to work after installing rust with rustup
 #[no_mangle]
-pub unsafe extern "C" fn egraph_create() -> *mut Context {
+pub unsafe extern "C" fn egraph_create(costs: *const c_char) -> *mut Context {
     Box::into_raw(Box::new(Context {
         runner: Runner::new(Default::default()).with_explanations_enabled(),
         rules: vec![],
+        costs: Arc::new(ExtractionCosts::parse(
+            CStr::from_ptr(costs).to_str().unwrap(),
+        )),
     }))
 }
 
@@ -98,20 +102,18 @@ pub unsafe extern "C" fn egraph_union(ptr: *mut Context, left: u32, right: u32) 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn egraph_copy(ptr: *mut Context) -> *mut Context {
-    // Safety: `ptr` was box allocated by `egraph_create`
-    let context = Box::from_raw(ptr);
+pub unsafe extern "C" fn egraph_copy(ptr: *const Context) -> *mut Context {
+    let context = &*ptr;
     let mut runner = Runner::new(Default::default())
         .with_explanations_enabled()
         .with_egraph(context.runner.egraph.clone());
     runner.roots = context.runner.roots.clone();
     runner.egraph.rebuild();
 
-    mem::forget(context);
-
     Box::into_raw(Box::new(Context {
         rules: vec![],
         runner,
+        costs: Arc::clone(&context.costs),
     }))
 }
 
@@ -401,13 +403,12 @@ fn batch_node_string(node: &Math) -> String {
 #[no_mangle]
 pub unsafe extern "C" fn egraph_extract_best_batch(
     ptr: *const Context,
-    costs: *const c_char,
     ids_ptr: *const u32,
     num_ids: u32,
 ) -> *const c_char {
-    let egraph = &(*ptr).runner.egraph;
-    let costs = ExtractionCosts::parse(CStr::from_ptr(costs).to_str().unwrap());
-    let best = Extractor::new(egraph, PlatformCost::new(egraph, &costs));
+    let context = &*ptr;
+    let egraph = &context.runner.egraph;
+    let best = Extractor::new(egraph, PlatformCost::new(egraph, &context.costs));
     let mut expr = RecExpr::default();
     let mut seen = HashMap::new();
     let roots = slice::from_raw_parts(ids_ptr, num_ids as usize)

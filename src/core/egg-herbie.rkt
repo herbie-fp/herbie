@@ -367,12 +367,11 @@
           (cons '(* x y) '(* $var0 $var1))
           (cons '(+ (* x y) 2) '(+ (* $var0 $var1) 2))))
 
-  (let ([egg-graph (egraph_create)])
-    (for ([(in expected-out) (in-dict test-exprs)])
-      (define out (expr->egg-expr in ctx))
-      (define computed-in (egg-expr->expr out ctx))
-      (check-equal? out expected-out)
-      (check-equal? computed-in in)))
+  (for ([(in expected-out) (in-dict test-exprs)])
+    (define out (expr->egg-expr in ctx))
+    (define computed-in (egg-expr->expr out ctx))
+    (check-equal? out expected-out)
+    (check-equal? computed-in in))
 
   (check-equal? (egg-expr->expr '(sound-sqrt $var0 $var1) ctx) '(sqrt x))
 
@@ -388,10 +387,9 @@
           '(* 23/54 r)
           '(+ 3/2 14/10)))
 
-  (let ([egg-graph (egraph_create)])
-    (for ([expr extended-expr-list])
-      (define egg-expr (expr->egg-expr expr ctx))
-      (check-equal? (egg-expr->expr egg-expr ctx) expr)))
+  (for ([expr (in-list extended-expr-list)])
+    (define egg-expr (expr->egg-expr expr ctx))
+    (check-equal? (egg-expr->expr egg-expr ctx) expr))
 
   (define dedup-ctx1 (context '(x y) <binary64> (list <binary64> <binary64>)))
   (define dedup-ctx2 (context '(y x) <binary64> (list <binary64> <binary64>)))
@@ -542,7 +540,7 @@
   iteration-data)
 
 (define (egraph-analyze-rewrite-impact block vs ctx iter)
-  (define egg-graph (egraph_create))
+  (define egg-graph (egraph_create (platform-extraction-cost-table)))
   (egraph-add-exprs egg-graph block vs ctx)
   (egraph-run-rules egg-graph '())
   (when (> iter 0)
@@ -562,7 +560,7 @@
 
 (define (egraph-run-schedule block vs schedule ctx root-reprs)
   ; allocate the e-graph
-  (define egg-graph (egraph_create))
+  (define egg-graph (egraph_create (platform-extraction-cost-table)))
 
   ; insert expressions into the e-graph
   (define root-ids (egraph-add-exprs egg-graph block vs ctx))
@@ -805,9 +803,7 @@
   (match-define (list roots nodes)
     (if (null? ids)
         '(() #())
-        (egraph_extract_best_batch (egg-runner-egg-graph runner)
-                                   (platform-extraction-cost-table)
-                                   (list->u32vector ids))))
+        (egraph_extract_best_batch (egg-runner-egg-graph runner) (list->u32vector ids))))
   (define indices (make-immutable-hasheqv (map cons ids roots)))
   (define vals (make-hash))
   (define (add-node idx type)

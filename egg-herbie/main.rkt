@@ -148,8 +148,8 @@
                (register-finalizer p egraph_destroy)
                p)))
 
-;; Constructs an e-graph instances.
-(define-eggmath egraph_create (_fun -> _egraph-pointer))
+;; Constructs an e-graph with the platform's extraction costs.
+(define-eggmath egraph_create (_fun _rust/string -> _egraph-pointer))
 
 ;; Frees an e-graph instance.
 (define-eggmath egraph_destroy (_fun _egraph-pointer -> _void))
@@ -262,10 +262,6 @@
                       ->
                       _uint))
 
-(define-eggmath egraph_extract_best_batch
-                (_fun _egraph-pointer
-                      _rust/string
-                      [ids : _u32vector]
-                      [_uint = (u32vector-length ids)]
-                      ->
-                      _rust/datum))
+(define-eggmath
+ egraph_extract_best_batch
+ (_fun _egraph-pointer [ids : _u32vector] [_uint = (u32vector-length ids)] -> _rust/datum))
