@@ -1222,8 +1222,10 @@
   (define root-ids (egg-runner-new-roots runner))
   (= (list-ref root-ids idx1) (list-ref root-ids idx2)))
 
-(define (egraph-prove runner start-v end-v)
-  (define ctx (egg-runner-ctx runner))
+(define (egraph-prove runner start-v end-v repr)
+  ;; A proof can rewrite a scalar inside an array. Type its literals at
+  ;; the rewrite site, before lifting the proof into the full program.
+  (define ctx (struct-copy context (egg-runner-ctx runner) [repr repr]))
   (define egg-graph (egg-runner-egg-graph runner))
   (define block (egg-runner-block runner))
   (define exprs (block-exprs block))
