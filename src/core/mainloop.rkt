@@ -252,7 +252,7 @@
   (define (evaluate pctx score!)
     (define roots (map alt-expr starting-alts))
     (define error-bits (repr-error (block-repr-of (car roots))))
-    (define-values (reset! schedule regs)
+    (define-values (evaluate-roots compile-site)
       (compile-patches block (append roots (map alt-expr new-alts*))))
     (define cost (alt-block-costs block))
     (define sites
@@ -261,7 +261,7 @@
         (match-define (list start alts originals) group)
         (define site (get-starting-expr (car alts)))
         (define refs (compute-referrers parents site))
-        (define-values (run! restore!) (schedule refs))
+        (define run (compile-site refs))
         (define affected (map alt-expr originals))
         (define results (map val-idx affected))
         (define width (length results))
@@ -277,22 +277,25 @@
             (+ (- original before) after)))
         (define replacements (map val-idx patches))
         (define errors (make-vector width))
-        (lambda (i exact)
-          (for ([replacement (in-list replacements)]
-                [base (in-range 0 (vector-length costs) width)])
-            (when (or (run! replacement) (zero? base))
+        (lambda (base-regs i exact)
+          (for/fold ([prev #f])
+                    ([replacement (in-list replacements)]
+                     [base (in-range 0 (vector-length costs) width)])
+            (define x (vector-ref base-regs replacement))
+            (when (or (zero? base) (not (eqv? x prev)))
+              (define regs (run x))
               (for ([reg (in-list results)]
                     [k (in-naturals)])
                 (vector-set! errors k (error-bits (vector-ref regs reg) exact))))
             (for ([err (in-vector errors)]
                   [j (in-naturals base)])
-              (score! i (+ start j) (vector-ref costs j) err)))
-          (restore!))))
+              (score! i (+ start j) (vector-ref costs j) err))
+            x))))
     (for ([(point exact) (in-pcontext pctx)]
           [i (in-naturals)])
-      (reset! point)
+      (define regs (evaluate-roots point))
       (for ([site (in-list sites)])
-        (site i exact))))
+        (site regs i exact))))
 
   (timeline-event! 'eval)
   (define live?

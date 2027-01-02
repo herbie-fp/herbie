@@ -13,24 +13,37 @@
          compile-block
          compile-prog)
 
-(define (make-thunk op argidxs regs)
+(define (make-thunk op argidxs source)
   (match argidxs
     ['() op]
-    [(list a) (λ () (op (vector-ref regs a)))]
-    [(list a b) (λ () (op (vector-ref regs a) (vector-ref regs b)))]
-    [(list a b c) (λ () (op (vector-ref regs a) (vector-ref regs b) (vector-ref regs c)))]
+    [(list a)
+     (define x (source a))
+     (λ () (op (vector-ref x a)))]
+    [(list a b)
+     (define x (source a))
+     (define y (source b))
+     (λ () (op (vector-ref x a) (vector-ref y b)))]
+    [(list a b c)
+     (define x (source a))
+     (define y (source b))
+     (define z (source c))
+     (λ () (op (vector-ref x a) (vector-ref y b) (vector-ref z c)))]
     [(list args ...)
      (define argv (list->vector args))
+     (define sources (list->vector (map source args)))
      (λ ()
        (apply op
-              (for/list ([arg (in-vector argv)])
+              (for/list ([arg (in-vector argv)]
+                         [regs (in-vector sources)])
                 (vector-ref regs arg))))]))
 
-(define (make-array-thunk argidxs regs)
+(define (make-array-thunk argidxs source)
   (define argv (list->vector argidxs))
+  (define sources (list->vector (map source argidxs)))
   (λ ()
     (for/vector #:length (vector-length argv)
-                ([arg (in-vector argv)])
+                ([arg (in-vector argv)]
+                 [regs (in-vector sources)])
       (vector-ref regs arg))))
 
 (define (array-impl? op)
@@ -39,57 +52,50 @@
 
 ;; Block indices are registers, already in dependency order. An approx
 ;; needs its own register so patching it leaves its implementation intact.
-(define (compile-instructions block vs)
+(define (compile-instructions block order regs source)
   (define vars (block-vars block))
-  (define args (make-vector (length vars)))
-  (define regs (make-vector (block-length block)))
-  (define ops (make-vector (block-length block)))
-  (define reachable (block-reachable block vs))
-  (define order
-    (for/vector #:length (length reachable)
-                ([v (in-list reachable)])
-      (define i (val-idx v))
-      (define op
-        (match (unsafe-block-ref block i)
-          [(approx _ impl) (lambda () (vector-ref regs impl))]
-          [(? symbol? n)
-           (define idx (index-of vars n))
-           (lambda () (vector-ref args idx))]
-          [(literal value (app get-representation repr)) (const (real->repr value repr))]
-          [(cons (? array-impl?) children) (make-array-thunk children regs)]
-          [(cons name children) (make-thunk (impl-info name 'fl) children regs)]))
-      (vector-set! ops i op)
-      i))
-  (define (evaluate! point)
-    (vector-copy! args 0 point)
-    (for ([i (in-vector order)])
-      (vector-set! regs i ((vector-ref ops i)))))
-  (values evaluate! ops regs (vector-length order)))
+  (define ops
+    (for/vector #:length (length order)
+                ([i (in-list order)])
+      (match (unsafe-block-ref block i)
+        [(? symbol? n)
+         (define idx (index-of vars n))
+         (lambda (point) (vector-set! regs i (vector-ref point idx)))]
+        [node
+         (define op
+           (match node
+             [(approx _ impl)
+              (define src (source impl))
+              (lambda () (vector-ref src impl))]
+             [(literal value (app get-representation repr)) (const (real->repr value repr))]
+             [(cons (? array-impl?) children) (make-array-thunk children source)]
+             [(cons name children) (make-thunk (impl-info name 'fl) children source)]))
+         (lambda (_) (vector-set! regs i (op)))])))
+  (lambda (point)
+    (for ([op (in-vector ops)])
+      (op point))
+    regs))
 
 ;; Compile the originals and replacements together. Read replacements from
 ;; the unmodified point, even if they contain the site being replaced.
 (define (compile-patches block vs)
-  (define-values (evaluate! ops regs _) (compile-instructions block vs))
-  (define baseline (make-vector (vector-length ops)))
-  (define (reset! point)
-    (evaluate! point)
-    (vector-copy! baseline 0 regs))
-  (define (schedule refs)
-    (define order (list->vector (sort (hash-keys refs) <)))
-    (define site (vector-ref order 0))
-    (define (run! replacement)
-      (define x (vector-ref baseline replacement))
-      (define changed? (not (eqv? x (vector-ref regs site))))
-      (when changed?
-        (vector-set! regs site x)
-        (for ([i (in-vector order 1)])
-          (vector-set! regs i ((vector-ref ops i)))))
-      changed?)
-    (define (restore!)
-      (for ([i (in-vector order)])
-        (vector-set! regs i (vector-ref baseline i))))
-    (values run! restore!))
-  (values reset! schedule regs))
+  (define base (make-vector (block-length block)))
+  (define evaluate
+    (compile-instructions block (map val-idx (block-reachable block vs)) base (const base)))
+  ;; Site machines run sequentially, so they can share scratch registers.
+  (define scratch (make-vector (block-length block)))
+  (define (compile-site refs)
+    (define (source i)
+      (if (hash-has-key? refs i) scratch base))
+    (match-define (cons site ancestors) (sort (hash-keys refs) <))
+    (define run (compile-instructions block ancestors scratch source))
+    (lambda (x)
+      (cond
+        [(eqv? x (vector-ref base site)) base]
+        [else
+         (vector-set! scratch site x)
+         (run #())])))
+  (values evaluate compile-site))
 
 (define (block-tree-size block vs)
   (define (tree-size v recurse)
@@ -106,9 +112,11 @@
   (compile-block block vs))
 
 (define (compile-block block vs)
-  (define-values (evaluate! _ regs size) (compile-instructions block vs))
+  (define regs (make-vector (block-length block)))
+  (define order (map val-idx (block-reachable block vs)))
+  (define evaluate! (compile-instructions block order regs (const regs)))
   (define roots (list->vector (map val-idx vs)))
-  (timeline-push! 'compiler (block-tree-size block vs) size)
+  (timeline-push! 'compiler (block-tree-size block vs) (length order))
   (lambda (point [outputs (make-vector (vector-length roots))])
     (evaluate! point)
     (for ([root (in-vector roots)]
