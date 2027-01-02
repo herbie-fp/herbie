@@ -803,52 +803,33 @@
   (define graph (egg-runner-egg-graph runner))
   (define indices (egraph_best_nodes graph))
   (define vals (make-hash))
-  (define (add-node id type)
+  (define (add-node id repr)
     (hash-ref! vals
-               (cons id type)
+               (cons id repr)
                (lambda ()
                  (define idx (u32vector-ref indices id))
                  (match (and (positive? idx) (egraph_get_node graph id (sub1 idx)))
                    [#f #f]
-                   [(? number? n)
-                    (block-push! block
-                                 (if (representation? type)
-                                     (literal n (representation-name type))
-                                     n))]
+                   [(? number? n) (block-push! block (literal n (representation-name repr)))]
                    [(? symbol? op)
                     (block-push! block
                                  (if (string-prefix? (symbol->string op) "$var")
                                      (egg-var->var op ctx)
                                      (list op)))]
-                   [(cons (? typed-leaf-op?) children) (add-node (u32vector-ref children 0) type)]
-                   [(cons '$approx children)
-                    (match-define (list spec impl) (u32vector->list children))
-                    (define spec-type
-                      (if (representation? type)
-                          (representation-type type)
-                          type))
-                    (block-push! block
-                                 (approx (val-idx (add-node spec spec-type))
-                                         (val-idx (add-node impl type))))]
+                   [(cons (? typed-leaf-op?) children) (add-node (u32vector-ref children 0) repr)]
                    [(cons op children)
                     (define args (u32vector->list children))
-                    (define types
-                      (if (representation? type)
-                          (impl-info op 'itype)
-                          (spec-arg-types op (length args))))
-                    (block-push! block (cons op (map val-idx (map add-node args types))))]))))
+                    (define children* (map add-node args (impl-info op 'itype)))
+                    (block-push! block (cons op (map val-idx children*)))]))))
   add-node)
 
 (define (extraction-roots runner reprs)
   (define graph (egg-runner-egg-graph runner))
-  (define lower-roots (egg-runner-lower-roots runner))
-  (cond
-    [(egraph_is_unsound_detected graph) (map (const #f) reprs)]
-    [lower-roots
-     (for/list ([root (in-list lower-roots)]
-                [repr (in-list reprs)])
-       (hash-ref root repr #f))]
-    [else (egg-runner-new-roots runner)]))
+  (if (egraph_is_unsound_detected graph)
+      (map (const #f) reprs)
+      (for/list ([root (in-list (egg-runner-lower-roots runner))]
+                 [repr (in-list reprs)])
+        (hash-ref root repr #f))))
 
 (define (egraph-best runner block reprs)
   (define roots (extraction-roots runner reprs))
@@ -861,35 +842,31 @@
         '())))
 
 (define (egraph-variations runner block reprs)
-  (cond
-    [(not (egg-runner-lower-roots runner)) (egraph-best runner block reprs)]
-    [else
-     ;; Keep each possible root operator, but extract its children optimally.
-     (define graph (egg-runner-egg-graph runner))
-     (define choices
-       (for/list ([root (in-list (extraction-roots runner reprs))])
-         (if root
-             (for/list ([node (in-vector (egraph-get-eclass graph root))]
-                        #:unless (do-lower-op? (car node)))
-               (cons (car node) (u32vector->list (cdr node))))
-             '())))
-     (define best (extract-best runner block))
-     (for/list ([nodes (in-list choices)]
-                [repr (in-list reprs)])
-       ;; Intern all children before their parents to preserve block order.
-       (define (children node)
-         (define op (car node))
-         (define types
-           (if (typed-leaf-op? op)
-               (list repr)
-               (impl-info op 'itype)))
-         (cons op (map best (cdr node) types)))
-       (define (variation node)
-         (match node
-           [(list (? typed-leaf-op?) val) val]
-           [(cons op args)
-            (and (andmap values args) (block-push! block (cons op (map val-idx args))))]))
-       (remove-duplicates (filter-map variation (map children nodes)) #:key val-idx))]))
+  ;; Keep each possible root operator, but extract its children optimally.
+  (define graph (egg-runner-egg-graph runner))
+  (define choices
+    (for/list ([root (in-list (extraction-roots runner reprs))])
+      (if root
+          (for/list ([node (in-vector (egraph-get-eclass graph root))]
+                     #:unless (do-lower-op? (car node)))
+            (cons (car node) (u32vector->list (cdr node))))
+          '())))
+  (define best (extract-best runner block))
+  (for/list ([nodes (in-list choices)]
+             [repr (in-list reprs)])
+    ;; Intern all children before their parents to preserve block order.
+    (define (children node)
+      (define op (car node))
+      (define types
+        (if (typed-leaf-op? op)
+            (list repr)
+            (impl-info op 'itype)))
+      (cons op (map best (cdr node) types)))
+    (define (variation node)
+      (match node
+        [(list (? typed-leaf-op?) val) val]
+        [(cons op args) (and (andmap values args) (block-push! block (cons op (map val-idx args))))]))
+    (remove-duplicates (filter-map variation (map children nodes)) #:key val-idx)))
 
 (define (deduplicate-exprs exprs ctxs)
   (define ctx (contexts-union ctxs))
