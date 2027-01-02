@@ -9,7 +9,7 @@
          egraph_destroy
          egraph_add_root
          egraph_add_node
-         egraph_add_node_to_eclass_with_reason
+         egraph_union
          egraph_run
          egraph_copy
          egraph_get_stop_reason
@@ -168,15 +168,7 @@
                       ->
                       _uint))
 
-(define-eggmath egraph_add_node_to_eclass_with_reason
-                (_fun [p : _egraph-pointer]
-                      [class-id : _uint]
-                      [f : _rust/string]
-                      [ids : _u32vector]
-                      [_uint = (u32vector-length ids)]
-                      [reason : _rust/string]
-                      ->
-                      _void))
+(define-eggmath egraph_union (_fun _egraph-pointer _uint _uint -> _void))
 
 (define-eggmath egraph_is_unsound_detected (_fun _egraph-pointer -> _stdbool))
 

@@ -200,12 +200,8 @@
       (if (number? leaf)
           (typed-constant-op repr)
           (typed-variable-op repr)))
-    (define reason
-      (format "lower-~a-~a-~a"
-              (if (number? leaf) 'constant 'variable)
-              (representation->token repr)
-              leaf))
-    (egraph_add_node_to_eclass_with_reason ptr marker (~s op) children reason))
+    (define leaf-id (egraph_add_node ptr (~s op) children))
+    (egraph_union ptr marker leaf-id))
   (map (curry hash-ref lower-roots) roots))
 
 ;; runs rules on an egraph (optional iteration limit)

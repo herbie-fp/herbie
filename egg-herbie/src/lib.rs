@@ -92,26 +92,9 @@ pub unsafe extern "C" fn egraph_add_node(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn egraph_add_node_to_eclass_with_reason(
-    ptr: *mut Context,
-    class_id: u32,
-    f: *const c_char,
-    ids_ptr: *const u32,
-    num_ids: u32,
-    reason: *const c_char,
-) {
-    let f = CStr::from_ptr(f).to_str().unwrap();
-    let reason = CStr::from_ptr(reason).to_str().unwrap().to_owned();
-    let ids = slice::from_raw_parts(ids_ptr, num_ids as usize)
-        .iter()
-        .map(|id| Id::from(*id as usize))
-        .collect();
-    let mut context = ManuallyDrop::new(Box::from_raw(ptr));
-    let node_id = context.runner.egraph.add(Math::from_op(f, ids).unwrap());
-    context
-        .runner
-        .egraph
-        .union_trusted(Id::from(class_id as usize), node_id, reason);
+pub unsafe extern "C" fn egraph_union(ptr: *mut Context, left: u32, right: u32) {
+    let egraph = &mut (*ptr).runner.egraph;
+    egraph.union(Id::from(left as usize), Id::from(right as usize));
 }
 
 #[no_mangle]
