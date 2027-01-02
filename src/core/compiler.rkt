@@ -10,7 +10,7 @@
          "../syntax/block.rkt")
 
 (provide compile-progs
-         compile-extensions
+         compile-patches
          compile-block
          compile-prog)
 
@@ -20,16 +20,14 @@
 ;; ```
 ;; Must also provide the input variables for the program(s)
 ;; as well as the indices of the roots to extract.
-(define (run! tvec vregs start)
-  (for ([thunk (in-vector tvec)]
-        [n (in-naturals start)])
-    (vector-set! vregs n (thunk))))
-
 (define (make-progs-interpreter tvec rootvec args vregs)
   (define rootlen (vector-length rootvec))
+  (define vregs-len (vector-length tvec))
   (define (compiled-prog args* [outputs (make-vector rootlen)])
     (vector-copy! args 0 args*)
-    (run! tvec vregs 0)
+    (for ([thunk (in-vector tvec)]
+          [n (in-range vregs-len)])
+      (vector-set! vregs n (thunk)))
     (for ([root (in-vector rootvec)]
           [i (in-naturals)])
       (vector-set! outputs i (vector-ref vregs root)))
@@ -60,60 +58,70 @@
   (define name (symbol->string op))
   (and (string-prefix? name "array<") (string-suffix? name ">")))
 
-(define ((compile-node vars args vregs emit) v recurse)
-  (match (val-def v)
-    [(approx _ impl) (recurse impl)] ;; do not push, it is already compiled
-    [(? symbol? n)
-     (define idx (index-of vars n))
-     (emit (λ () (vector-ref args idx)))]
-    [(literal value (app get-representation repr)) (emit (const (real->repr value repr)))]
-    [(list (? array-impl?) args ...) (emit (make-array-thunk (map recurse args) vregs))]
-    [(list op args ...) (emit (make-thunk (impl-info op 'fl) (map recurse args) vregs))]))
-
-(define (block-for-compiler block vs vars args vregs)
+;; This function:
+;;   1) copies only nodes associated with provided vs - so, gets rid of useless nodes
+;;   2) rewrites these nodes as fl-instructions
+(define (block-for-compiler block vs vars args vregs [indices #f])
   (define out (make-dvector (block-length block)))
-  (define (emit op)
-    (dvector-add! out op))
-  (define register (block-recurse block (compile-node vars args vregs emit)))
-  (define roots (map register vs))
-  (values (dvector->vector out) roots register))
+  (define (compile-node v recurse)
+    (define idx (emit v recurse))
+    (when indices
+      (vector-set! indices (val-idx v) idx))
+    idx)
+  (define (emit v recurse)
+    (match (val-def v)
+      [(approx _ impl)
+       (define reg (recurse impl))
+       (if indices
+           (dvector-add! out (lambda () (vector-ref vregs reg)))
+           reg)]
+      [(? symbol? n)
+       (define idx (index-of vars n))
+       (dvector-add! out (make-thunk (λ () (vector-ref args idx)) '() vregs))]
+      [(literal value (app get-representation repr))
+       (dvector-add! out (make-thunk (const (real->repr value repr)) '() vregs))]
+      [(list (? array-impl?) args ...) (dvector-add! out (make-array-thunk (map recurse args) vregs))]
+      [(list op args ...)
+       (dvector-add! out (make-thunk (impl-info op 'fl) (map recurse args) vregs))]))
+  (define roots (map (block-recurse block compile-node) vs))
+  (values (dvector->vector out) roots))
 
-;; Compile extensions before evaluating. After each call to evaluate, readers
-;; return base values and extensions evaluate roots with one value replaced.
-;; Extensions share scratch registers but never overwrite the base results.
-(define (compile-extensions block vs)
+;; Compile the originals and replacements together. Read replacements from
+;; the unmodified point, even if they contain the site being replaced.
+(define (compile-patches block vs)
   (define vars (block-vars block))
   (define args (make-vector (length vars)))
-  (define regs (make-vector (* 2 (block-length block))))
-  (define-values (ops _ register) (block-for-compiler block vs vars args regs))
-  (define (evaluate point)
+  (define regs (make-vector (block-length block)))
+  (define indices (make-vector (block-length block)))
+  (define-values (ops _) (block-for-compiler block vs vars args regs indices))
+  (define baseline (make-vector (vector-length ops)))
+  (define (reset! point)
     (vector-copy! args 0 point)
-    (run! ops regs 0))
-  (define (compile-ref v)
-    (define idx (register v))
-    (lambda () (vector-ref regs idx)))
-  (define input (vector-length ops))
-  (define (compile-extension site refs roots)
-    (define out (make-dvector (hash-count refs)))
-    (define (emit op)
-      (+ input 1 (dvector-add! out op)))
-    (define compile (compile-node vars args regs emit))
-    (define results (map (block-recurse-path site refs input register compile) roots))
-    (define original (map register roots))
-    (define before (register site))
-    (define thunks (dvector->vector out))
-    (lambda (x outputs)
-      (define indices
-        (cond
-          [(eqv? x (vector-ref regs before)) original]
-          [else
-           (vector-set! regs input x)
-           (run! thunks regs (add1 input))
-           results]))
-      (for ([idx (in-list indices)]
-            [i (in-naturals)])
-        (vector-set! outputs i (vector-ref regs idx)))))
-  (values evaluate compile-extension compile-ref))
+    (for ([op (in-vector ops)]
+          [i (in-naturals)])
+      (vector-set! regs i (op)))
+    (vector-copy! baseline 0 regs 0 (vector-length ops)))
+  (define (register v)
+    (vector-ref indices (val-idx v)))
+  (define (schedule refs)
+    (define order
+      (list->vector (sort (for/list ([i (in-hash-keys refs)])
+                            (vector-ref indices i))
+                          <)))
+    (define site (vector-ref order 0))
+    (define (run! replacement)
+      (define x (vector-ref baseline replacement))
+      (define changed? (not (eqv? x (vector-ref regs site))))
+      (when changed?
+        (vector-set! regs site x)
+        (for ([i (in-vector order 1)])
+          (vector-set! regs i ((vector-ref ops i)))))
+      changed?)
+    (define (restore!)
+      (for ([i (in-vector order)])
+        (vector-set! regs i (vector-ref baseline i))))
+    (values run! restore!))
+  (values reset! schedule register regs))
 
 (define (block-tree-size block vs)
   (define (tree-size v recurse)
@@ -133,7 +141,7 @@
   (define vars (block-vars block))
   (define args (make-vector (length vars)))
   (define vregs (make-vector (block-length block)))
-  (define-values (thunks roots _) (block-for-compiler block vs vars args vregs))
+  (define-values (thunks roots) (block-for-compiler block vs vars args vregs))
   (define rootvec (list->vector roots))
   (timeline-push! 'compiler (block-tree-size block vs) (vector-length thunks))
   (make-progs-interpreter thunks rootvec args vregs))

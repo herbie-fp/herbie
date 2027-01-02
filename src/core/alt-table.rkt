@@ -11,18 +11,17 @@
          "points.rkt"
          "programs.rkt")
 
-(provide (contract-out
-          (make-alt-table (block? pcontext? alt? . -> . alt-table?))
-          (atab-active-alts (alt-table? . -> . (listof alt?)))
-          (atab-all-alts (alt-table? . -> . (listof alt?)))
-          (atab-not-done-alts (alt-table? . -> . (listof alt?)))
-          (atab-filter-patches (alt-table? block? (listof patch-group?) . -> . procedure?))
-          (atab-eval-altns (alt-table? block? (listof alt?) . -> . (values any/c any/c)))
-          (atab-add-altns (alt-table? (listof alt?) any/c any/c . -> . alt-table?))
-          (atab-set-picked (alt-table? (listof alt?) . -> . alt-table?))
-          (atab-completed? (alt-table? . -> . boolean?))
-          (atab-min-errors (alt-table? . -> . flvector?))
-          (alt-block-costs (block? . -> . (val? . -> . real?)))))
+(provide (contract-out (make-alt-table (block? pcontext? alt? . -> . alt-table?))
+                       (atab-active-alts (alt-table? . -> . (listof alt?)))
+                       (atab-all-alts (alt-table? . -> . (listof alt?)))
+                       (atab-not-done-alts (alt-table? . -> . (listof alt?)))
+                       (atab-filter-patches (alt-table? procedure? . -> . procedure?))
+                       (atab-eval-altns (alt-table? block? (listof alt?) . -> . (values any/c any/c)))
+                       (atab-add-altns (alt-table? (listof alt?) any/c any/c . -> . alt-table?))
+                       (atab-set-picked (alt-table? (listof alt?) . -> . alt-table?))
+                       (atab-completed? (alt-table? . -> . boolean?))
+                       (atab-min-errors (alt-table? . -> . flvector?))
+                       (alt-block-costs (block? . -> . (val? . -> . real?)))))
 
 ;; Public API
 
@@ -193,37 +192,23 @@
                [alt->cost (hash-remove* alt->cost altns)]))
 
 ;; Stream one point at a time, retaining all frontier ties for set cover.
-(define (atab-filter-patches atab block groups)
-  (define cost (alt-block-costs block))
-  ;; Existing alternatives constrain the frontier but aren't candidates.
-  (define curves (vector-map (curry pareto-map (const '())) (alt-table-point-idx->alts atab)))
-  (define (prepare site patch originals)
-    ;; Ignore changes in DAG sharing here. Survivors get exact costs after reconstruction.
-    (define before (cost site))
-    (define after (cost (alt-expr patch)))
-    (define costs
-      (for/vector #:length (length originals)
-                  ([orig (in-list originals)])
-        (+ (- (cost (alt-expr orig)) before) after)))
-    (lambda (i errors)
-      (for ([orig (in-list originals)]
-            [c (in-vector costs)]
-            [err (in-vector errors)])
-        (define curve (vector-ref curves i))
-        (unless (for/or ([pt (in-list curve)])
-                  (and (<= (pareto-point-error pt) err)
-                       (<= (pareto-point-cost pt) c)
-                       (or (< (pareto-point-error pt) err) (< (pareto-point-cost pt) c))))
-          (define pt (pareto-point c err (list (cons patch orig))))
-          (vector-set! curves i (pareto-union (list pt) curve))))))
-  (patch-errors block groups (alt-table-pcontext atab) prepare)
-  (define live (make-hasheq))
-  (for* ([curve (in-vector curves)]
-         [pt (in-list curve)]
-         [candidate (in-list (pareto-point-data pt))])
-    (match-define (cons patch orig) candidate)
-    (hash-set! (hash-ref! live patch make-hasheq) orig #t))
-  (lambda (patch orig) (hash-has-key? (hash-ref live patch #hasheq()) orig)))
+(define (atab-filter-patches atab evaluate)
+  (define curves (vector-copy (alt-table-point-idx->alts atab)))
+  (define (score! i patch cost err)
+    (define curve (vector-ref curves i))
+    (unless (for/or ([pt (in-list curve)])
+              (and (<= (pareto-point-error pt) err)
+                   (<= (pareto-point-cost pt) cost)
+                   (or (< (pareto-point-error pt) err) (< (pareto-point-cost pt) cost))))
+      (define pt (pareto-point cost err (list patch)))
+      (vector-set! curves i (pareto-union (list pt) curve))))
+  (evaluate (alt-table-pcontext atab) score!)
+  (define live
+    (for*/hasheq ([curve (in-vector curves)]
+                  [pt (in-list curve)]
+                  [key (in-list (pareto-point-data pt))])
+      (values key #t)))
+  (lambda (key) (hash-has-key? live key)))
 
 (define (atab-eval-altns atab block altns)
   (define vs (map alt-expr altns))

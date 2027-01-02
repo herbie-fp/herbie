@@ -3,7 +3,6 @@
 (require "../syntax/platform.rkt"
          "../syntax/block.rkt")
 (provide (struct-out alt)
-         (struct-out patch-group)
          (struct-out sp)
          make-alt
          alt-cost
@@ -17,11 +16,6 @@
 ;; Alts are an expression plus a derivation for it.
 
 (struct alt (expr event prevs) #:prefab)
-
-;; Each patch is an alt whose history starts at site. Keep the product of
-;; patches and affected original alts implicit until reconstruction. Compute
-;; paths on demand so we don't retain every site's ancestor set at once.
-(struct patch-group (site patches originals paths) #:transparent)
 
 (define (make-alt expr)
   (alt expr 'start '()))

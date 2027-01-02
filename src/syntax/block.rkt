@@ -22,8 +22,6 @@
          block-reachable ; Block -> List<Val> -> List<Val>
          block-exprs
          block-recurse
-         block-referrers
-         block-recurse-path
          block->jsexpr
          jsexpr->block-exprs
 
@@ -123,41 +121,6 @@
          (dvector-set! out idx res)
          (dvector-set! visited idx #t)
          res]))))
-
-;; Index parent edges once. Each query returns the indices on paths from
-;; the given roots to a site, including the site itself.
-(define (block-referrers block roots)
-  (define parents (make-vector (block-length block) '()))
-  (define (walk v recurse)
-    (expr-recurse (val-def v)
-                  (lambda (child)
-                    (define i (val-idx child))
-                    (vector-set! parents i (cons (val-idx v) (vector-ref parents i)))
-                    (recurse child)))
-    (void))
-  (for-each (block-recurse block walk) roots)
-  (lambda (site)
-    (define seen (make-hasheq))
-    (define (visit i)
-      (unless (hash-has-key? seen i)
-        (hash-set! seen i #t)
-        (for-each visit (vector-ref parents i))))
-    (visit (val-idx site))
-    seen))
-
-;; Like block-recurse, but follow only paths from the queried roots to site.
-;; refs marks the site's ancestors. Without it, indices still let us skip
-;; nodes older than site. Share the cache across roots, not replacements.
-(define (block-recurse-path site refs replacement unchanged f)
-  (define cache (make-hasheq))
-  (define target (val-idx site))
-  (define (visit v)
-    (define i (val-idx v))
-    (cond
-      [(= i target) replacement]
-      [(or (< i target) (and refs (not (hash-has-key? refs i)))) (unchanged v)]
-      [else (hash-ref! cache i (lambda () (f v visit)))]))
-  visit)
 
 (define (assert-block-v! block v)
   (unless (equal? block (val-block v))
