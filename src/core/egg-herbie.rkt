@@ -19,7 +19,6 @@
          "../syntax/syntax.rkt"
          "../syntax/types.rkt"
          "../syntax/block.rkt"
-         "programs.rkt"
          "rules.rkt")
 
 (provide (struct-out egg-runner)
@@ -247,9 +246,9 @@
                     [(impl-exists? op) (impl-info op 'itype)]
                     [(operator-exists? op) (spec-arg-types op (length args))])))])))
 
-;; Parses a string from egg into a single S-expr.
+;; Proofs relate specs, so a bare number is an exact constant.
 (define (egg-expr->expr egg-expr ctx)
-  (egg-parsed->expr (flatten-let egg-expr) ctx (context-repr ctx)))
+  (egg-parsed->expr (flatten-let egg-expr) ctx 'real))
 
 (module+ test
   (require "../syntax/float.rkt"
@@ -1223,10 +1222,8 @@
   (define root-ids (egg-runner-new-roots runner))
   (= (list-ref root-ids idx1) (list-ref root-ids idx2)))
 
-(define (egraph-prove runner start-v end-v impl-v)
-  ;; A proof can rewrite a scalar inside an array. Type its literals at
-  ;; the rewrite site, before lifting the proof into the full program.
-  (define ctx (struct-copy context (egg-runner-ctx runner) [repr (block-repr-of impl-v)]))
+(define (egraph-prove runner start-v end-v)
+  (define ctx (egg-runner-ctx runner))
   (define egg-graph (egg-runner-egg-graph runner))
   (define block (egg-runner-block runner))
   (define exprs (block-exprs block))

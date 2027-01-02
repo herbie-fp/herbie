@@ -36,7 +36,7 @@
      (define-values (proof-start proof-end)
        (apply values (block-to-spec! block spec-block (list start-v end-v))))
      (define proof
-       (and (not (flag-set? 'generate 'egglog)) (egraph-prove runner proof-start proof-end end-v)))
+       (and (not (flag-set? 'generate 'egglog)) (egraph-prove runner proof-start proof-end)))
      (define proof* (canonicalize-proof block spec-block (alt-expr altn) proof end-v))
      (alt expr `(rr ,start-v ,end-v ,runner ,proof*) (list prev))]
 
