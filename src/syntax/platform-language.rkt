@@ -15,7 +15,6 @@
          platform-register-implementation!
          fpcore-context
          if-impl
-         if-cost
          (rename-out [platform-module-begin #%module-begin])
          (except-out (all-from-out racket) #%module-begin)
          (all-from-out "platform.rkt")
@@ -99,7 +98,6 @@
 (define (check-cost! name cost)
   (match cost
     [(? number?) (values cost +)]
-    [(? cost-aggregate?) (values 0 cost)]
     [(? procedure?) (values 0 cost)]
     [_ (error 'define-operation "Invalid cost for ~a: ~a" name cost)]))
 
@@ -125,7 +123,7 @@
       #:spec any/c
       #:impl (or/c procedure? generator?)
       #:fpcore any/c
-      #:cost (or/c real? procedure? cost-aggregate?)
+      #:cost (or/c real? procedure?)
       operator-impl?)
   (check-spec! name ctx spec)
   (check-fpcore! name fpcore)
@@ -267,9 +265,6 @@
 
 (define (if-impl c t f)
   (if c t f))
-
-(define (if-cost base)
-  (cost-aggregate base))
 
 (module+ test
   (require rackunit)

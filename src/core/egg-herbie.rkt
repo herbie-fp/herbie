@@ -777,10 +777,8 @@
                (for/list ([impl (in-list (platform-impls (*active-platform*)))])
                  (define cost (impl-info impl 'cost))
                  (match (impl-info impl 'aggregate)
-                   [(cost-aggregate base) (format "impl\t~a\tif\t~a" impl (scaled-cost base))]
-                   [(? procedure? aggregate)
-                    #:when (eq? aggregate +)
-                    (format "impl\t~a\tsum\t~a" impl (scaled-cost cost))]
+                   [(if-cost base) (format "impl\t~a\tif\t~a" impl (scaled-cost base))]
+                   [(== +) (format "impl\t~a\tsum\t~a" impl (scaled-cost cost))]
                    ;; Preserve the existing AstSize fallback for arbitrary Racket aggregates.
                    [_ #f]))))
      (define pow-exponents

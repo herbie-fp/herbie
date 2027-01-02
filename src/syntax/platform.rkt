@@ -9,8 +9,11 @@
          "generators.rkt"
          "block.rkt")
 
-;; Serializable platform cost aggregate used by the Rust extractor.
-(struct cost-aggregate (base) #:transparent)
+;; Keep the base cost available to the Rust extractor.
+(struct if-cost (base)
+  #:transparent
+  #:property prop:procedure
+  (lambda (self condition then otherwise) (+ (if-cost-base self) condition (max then otherwise))))
 
 ;;; Platforms describe a set of representations, operator, and constants
 ;;; Herbie should use during its improvement loop. Platforms are just
@@ -37,7 +40,7 @@
          token->repr-name
          impl-exists?
          impl-info
-         (struct-out cost-aggregate)
+         (struct-out if-cost)
          prog->spec
          block-to-spec!
          get-fpcore-impl
@@ -385,12 +388,7 @@
      (lambda itype-costs
        (unless (= (length itype-costs) (length args))
          (error 'platform-node-cost-proc "arity mismatch, expected ~a arguments" (length args)))
-       (+ impl-cost
-          (match impl-agg
-            [(cost-aggregate base)
-             (match itype-costs
-               [(list condition then otherwise) (+ base condition (max then otherwise))])]
-            [(? procedure? aggregate) (apply aggregate itype-costs)])))]))
+       (+ impl-cost (apply impl-agg itype-costs)))]))
 
 ; Cost model parameterized by a platform.
 (define (platform-cost-proc platform)
