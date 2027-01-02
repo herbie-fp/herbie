@@ -115,14 +115,6 @@ impl<'a> CostFunction<Math> for PlatformCost<'a> {
             }
         }
 
-        if let Math::Pow([_, i]) = enode {
-            if let Some((n, _reason)) = &self.egraph[*i].data {
-                if !n.denom().is_one() && n.denom().is_odd() {
-                    return usize::MAX;
-                }
-            }
-        }
-
         enode.fold(1, |sum, id| usize::saturating_add(sum, costs(id)))
     }
 }
@@ -145,6 +137,7 @@ mod platform_cost_tests {
         let q = egraph.add(Math::Symbol("q".into()));
         let half = egraph.add(Math::Constant(Ratio::new(BigInt::from(1), BigInt::from(2))));
         let third = egraph.add(Math::Constant(Ratio::new(BigInt::from(1), BigInt::from(3))));
+        let real_third = egraph.add(Math::Pow([q, third]));
         let pow_half = egraph.add(Math::Other("pow.f64".into(), vec![p, half]));
         let pow_third = egraph.add(Math::Other("pow.f64".into(), vec![q, third]));
         let expanded = egraph.add(Math::Other("*.f64".into(), vec![pow_half, pow_third]));
@@ -160,6 +153,8 @@ mod platform_cost_tests {
              pow\tpow.f64\t1",
         );
         let platform_extractor = Extractor::new(&egraph, PlatformCost::new(&egraph, &costs));
+        assert_eq!(platform_extractor.find_best_cost(real_third), 3);
+        assert_eq!(platform_extractor.find_best_cost(pow_third), usize::MAX);
         let (_, platform_best) = platform_extractor.find_best(egraph.find(sin));
         assert_eq!(
             platform_best
