@@ -33,6 +33,8 @@
          platform-copy
          repr-exists?
          get-representation
+         representation->token
+         token->repr-name
          impl-exists?
          impl-info
          (struct-out cost-aggregate)
@@ -183,11 +185,14 @@
     [`(array ,slots ...) (format "array<~a>" (string-join (map repr-name->token slots) ":"))]
     [_ (raise-herbie-error "Cannot name representation ~a" name)]))
 
+(define (representation->token repr)
+  (repr-name->token (representation-name repr)))
+
 (define (array-impl-name repr)
-  (string->symbol (repr-name->token (representation-name repr))))
+  (string->symbol (representation->token repr)))
 
 (define (array-ref-impl-name repr idx)
-  (string->symbol (format "ref.~a.~a" idx (repr-name->token (representation-name repr)))))
+  (string->symbol (format "ref.~a.~a" idx (representation->token repr))))
 
 (define (ensure-array-representation! repr)
   (define pform (*active-platform*))

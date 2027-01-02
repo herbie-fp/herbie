@@ -222,8 +222,7 @@
        (match expr
          [`(,(? egglog-num? num) (bigrat (from-string ,n) (from-string ,d)))
           (block-add! output-block
-                      (literal (/ (string->number n) (string->number d))
-                               (representation-name (egglog-num-repr num))))]
+                      (literal (/ (string->number n) (string->number d)) (egglog-num-repr-name num)))]
          [`(,(? egglog-var? var) ,v) (block-add! output-block (string->symbol v))]
          ; Approx stores a spec expression in E1/M and an implementation in E2/MTy.
          [`(Approx ,spec ,impl) (block-add! output-block (approx (spec->expr spec) (add-impl! impl)))]
@@ -606,8 +605,8 @@
 (define (egglog-num? id)
   (string-prefix? (symbol->string id) "Num_"))
 
-(define (egglog-num-repr id)
-  (token->representation (substring (symbol->string id) 4)))
+(define (egglog-num-repr-name id)
+  (token->repr-name (substring (symbol->string id) 4)))
 
 (define (egglog-var? id)
   (string-prefix? (symbol->string id) "Var_"))
@@ -622,7 +621,7 @@
 (define (e2->expr expr)
   (match expr
     [`(,(? egglog-num? num) (bigrat (from-string ,n) (from-string ,d)))
-     (literal (/ (string->number n) (string->number d)) (representation-name (egglog-num-repr num)))]
+     (literal (/ (string->number n) (string->number d)) (egglog-num-repr-name num))]
     [`(,(? egglog-var? var) ,v) (string->symbol v)]
     ; Approx stores a spec expression in E1/M and an implementation in E2/MTy.
     [`(Approx ,spec ,impl) (approx (e1->expr spec) (e2->expr impl))]
