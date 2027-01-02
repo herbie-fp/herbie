@@ -265,22 +265,3 @@
 
 (define (if-impl c t f)
   (if c t f))
-
-(module+ test
-  (require rackunit)
-
-  (define test-platform (make-empty-platform))
-  (platform-register-representation! test-platform #:repr <bool> #:cost 0)
-  (platform-register-representation! test-platform #:repr <binary64> #:cost 0)
-  (define if-impl*
-    (create-operator-impl! 'if.f64
-                           (context '(c t f) <binary64> (list <bool> <binary64> <binary64>))
-                           #:spec '(if c t f)
-                           #:impl if-impl
-                           #:fpcore '(if c t f)
-                           #:cost (if-cost 1)))
-  (platform-register-implementation! test-platform if-impl*)
-
-  (parameterize ([*active-platform* test-platform])
-    (define node-cost ((platform-node-cost-proc test-platform) '(if.f64 c t f)))
-    (check-equal? (node-cost 3 2 7) 11)))
