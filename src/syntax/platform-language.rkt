@@ -15,7 +15,6 @@
          platform-register-implementation!
          fpcore-context
          if-impl
-         if-cost
          (rename-out [platform-module-begin #%module-begin])
          (except-out (all-from-out racket) #%module-begin)
          (all-from-out "platform.rkt")
@@ -266,6 +265,3 @@
 
 (define (if-impl c t f)
   (if c t f))
-
-(define ((if-cost base) c t f)
-  (+ base c (max t f)))

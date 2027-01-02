@@ -7,8 +7,7 @@
                   u32vector-set!
                   u32vector-ref
                   list->u32vector
-                  u32vector->list)
-         json) ; for dumping
+                  u32vector->list))
 
 (require racket/set
          "../utils/common.rkt"
@@ -42,6 +41,28 @@
    (lambda ()
      (define len (u32vector-length vec))
      (values (lambda (i) (u32vector-ref vec i)) add1 0 (lambda (i) (< i len)) #f #f))))
+
+(define do-lower-prefix "$do-lower.")
+
+(define (do-lower-op repr)
+  (string->symbol (format "~a~a" do-lower-prefix (representation->token repr))))
+
+(define (do-lower-op? op)
+  (and (symbol? op) (string-prefix? (symbol->string op) do-lower-prefix)))
+
+(define typed-constant-prefix "$do-lower-constant.")
+(define typed-variable-prefix "$do-lower-variable.")
+
+(define (typed-constant-op repr)
+  (string->symbol (format "~a~a" typed-constant-prefix (representation->token repr))))
+
+(define (typed-variable-op repr)
+  (string->symbol (format "~a~a" typed-variable-prefix (representation->token repr))))
+
+(define (typed-leaf-op? op)
+  (and (symbol? op)
+       (or (string-prefix? (symbol->string op) typed-constant-prefix)
+           (string-prefix? (symbol->string op) typed-variable-prefix))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; egg FFI shim
@@ -100,6 +121,88 @@
     (define v-id (add-to-egraph v)) ; remapping of v
     (egraph_add_root ptr v-id)
     v-id))
+
+(define (seed-do-lower-eclasses! ptr ctx root-ids root-reprs)
+  (define reprs (platform-reprs (*active-platform*)))
+  (define real-reprs (filter (lambda (repr) (equal? (representation-type repr) 'real)) reprs))
+  (define bool-reprs (filter (lambda (repr) (equal? (representation-type repr) 'bool)) reprs))
+  (define array-reprs (filter array-representation? reprs))
+  (define (type-reprs type)
+    (cond
+      [(representation? type) (list type)]
+      [(equal? type 'real) real-reprs]
+      [(equal? type 'bool) bool-reprs]
+      [(equal? type 'array) array-reprs]
+      [else '()]))
+  (define (enode-reprs enode)
+    (match enode
+      [(? number?) real-reprs]
+      [(? symbol? var) (list (context-lookup ctx (egg-var->var var ctx)))]
+      [(cons f _)
+       (cond
+         [(eq? f 'array) array-reprs]
+         [(eq? f 'if) (append real-reprs array-reprs)]
+         [(eq? f '$approx) reprs]
+         [(string-prefix? (symbol->string f) "sound-") real-reprs]
+         [(impl-exists? f) (list (impl-info f 'otype))]
+         [(operator-exists? f) (type-reprs (operator-info f 'otype))]
+         [else '()])]))
+
+  ;; Specs erase casts, so several roots can request different precisions
+  ;; for the same class. Keep the markers only for those root classes.
+  (define roots (map (curry egraph_find ptr) root-ids))
+  (define requested (make-hasheqv))
+  (define lower-roots (make-hasheqv))
+  (for ([id (in-list roots)]
+        [repr (in-list root-reprs)])
+    (hash-update! requested id (lambda (rs) (cons repr rs)) '())
+    (hash-set! lower-roots id (make-hash)))
+
+  (define classes (make-hash))
+  (for ([id (in-u32vector (egraph_get_eclasses ptr))])
+    (define nodes (vector->list (egraph-get-eclass ptr id)))
+    (define variables (filter symbol? nodes))
+    (define leaves (filter (disjoin symbol? number?) nodes))
+    (define outputs (hash-ref requested id '()))
+    (define inferred (append-map enode-reprs (if (null? variables) nodes variables)))
+    (define types (append inferred outputs))
+    ;; A real class may need a cast to any real precision. A variable itself
+    ;; is only available at its declared precision, unlike a numeric literal.
+    (define markers
+      (if (ormap (lambda (r) (eq? (representation-type r) 'real)) types)
+          (append real-reprs types)
+          types))
+    (for ([repr (in-list (remove-duplicates markers))])
+      (define supported
+        (if (or (null? variables) (member repr inferred))
+            leaves
+            '()))
+      (hash-update! classes repr (lambda (xs) (cons (cons id supported) xs)) '())))
+
+  ;; Egg breaks ties by insertion order. Seed markers by representation in
+  ;; descending class order before adding any concrete leaves.
+  (define pending '())
+  (for ([(repr entries) (in-hash classes)])
+    (define op (symbol->string (do-lower-op repr)))
+    (for ([entry (in-list entries)])
+      (define id (car entry))
+      (define children (list->u32vector (list id)))
+      (define marker (egraph_add_node ptr op children))
+      (when (hash-has-key? lower-roots id)
+        (hash-set! (hash-ref lower-roots id) repr marker))
+      (for ([leaf (in-list (reverse (cdr entry)))])
+        (set! pending (cons (list repr leaf marker children) pending)))))
+  (values (map (curry hash-ref lower-roots) roots) (reverse pending)))
+
+(define (seed-typed-leaves! ptr leaves)
+  (for ([entry (in-list leaves)])
+    (match-define (list repr leaf marker children) entry)
+    (define op
+      (if (number? leaf)
+          (typed-constant-op repr)
+          (typed-variable-op repr)))
+    (define leaf-id (egraph_add_node ptr (~s op) children))
+    (egraph_union ptr marker leaf-id)))
 
 ;; runs rules on an egraph (optional iteration limit)
 (define (egraph-run ptr ffi-rules node-limit iter-limit scheduler)
@@ -264,12 +367,11 @@
           (cons '(* x y) '(* $var0 $var1))
           (cons '(+ (* x y) 2) '(+ (* $var0 $var1) 2))))
 
-  (let ([egg-graph (egraph_create)])
-    (for ([(in expected-out) (in-dict test-exprs)])
-      (define out (expr->egg-expr in ctx))
-      (define computed-in (egg-expr->expr out ctx))
-      (check-equal? out expected-out)
-      (check-equal? computed-in in)))
+  (for ([(in expected-out) (in-dict test-exprs)])
+    (define out (expr->egg-expr in ctx))
+    (define computed-in (egg-expr->expr out ctx))
+    (check-equal? out expected-out)
+    (check-equal? computed-in in))
 
   (check-equal? (egg-expr->expr '(sound-sqrt $var0 $var1) ctx) '(sqrt x))
 
@@ -285,10 +387,9 @@
           '(* 23/54 r)
           '(+ 3/2 14/10)))
 
-  (let ([egg-graph (egraph_create)])
-    (for ([expr extended-expr-list])
-      (define egg-expr (expr->egg-expr expr ctx))
-      (check-equal? (egg-expr->expr egg-expr ctx) expr)))
+  (for ([expr (in-list extended-expr-list)])
+    (define egg-expr (expr->egg-expr expr ctx))
+    (check-equal? (egg-expr->expr egg-expr ctx) expr))
 
   (define dedup-ctx1 (context '(x y) <binary64> (list <binary64> <binary64>)))
   (define dedup-ctx2 (context '(y x) <binary64> (list <binary64> <binary64>)))
@@ -390,17 +491,16 @@
                  (define output (expr->egg-pattern (rule-output ru)))
                  (make-ffi-rule (rule-name ru) input output)))))
 
-;; Rules from spec to impl (fixed for a particular platform)
-(define/reset *lowering-rules* (make-hash))
-
 ;; Synthesizes the parts of a lowering rule for a platform implementation.
 (define (impl->rule-parts impl)
   (define vars (impl-info impl 'vars))
   (define spec (impl-info impl 'spec))
   (values vars spec (cons impl vars)))
 
-;; Synthesizes lowering rules for a given platform.
-(define (platform-lowering-rules [pform (*active-platform*)])
+;; Lowering rules using explicit do-lower terms. The e-graph is seeded with
+;; do-lower terms for matching existing e-classes
+;; before these rules run.
+(define (platform-do-lowering-rules [pform (*active-platform*)])
   (define helper-impls
     (for/seteq ([extension (in-list (*platform-extensions*))])
       (fpcore-extension-name extension)))
@@ -408,654 +508,17 @@
   (define normal-rules
     (append* (for/list ([impl (in-list (platform-impls pform))]
                         #:unless (set-member? helper-impls impl))
-               (hash-ref! (*lowering-rules*)
-                          (cons impl pform)
-                          (lambda ()
-                            (define name (sym-append 'lower- impl))
-                            (define-values (vars spec-expr impl-expr) (impl->rule-parts impl))
-                            (list (rule name spec-expr impl-expr '(lowering))))))))
+               (define vars (impl-info impl 'vars))
+               (define var-reprs (map cons vars (impl-info impl 'itype)))
+               (define spec (impl-info impl 'spec))
+               (define otype (impl-info impl 'otype))
+               (list (rule (sym-append 'lower- impl)
+                           (list (do-lower-op otype) spec)
+                           (cons impl
+                                 (for/list ([var (in-list vars)])
+                                   (list (do-lower-op (dict-ref var-reprs var)) var)))
+                           '(lowering))))))
   (append normal-rules array-rules))
-
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; Racket egraph
-;;
-;; Racket representation of a typed egraph.
-;; Given an e-graph from egg-herbie, we can split every e-class
-;; by type ensuring that every term in an e-class has the same output type.
-;; This trick makes extraction easier.
-
-;; - eclasses: vector of enodes
-;; - types: vector-map from e-class to type/representation
-;; - leaf?: vector-map from e-class to boolean indicating if it contains a leaf node
-;; - constants: vector-map from e-class to a number or #f
-;; - parents: vector-map from e-class to its parent e-classes (as a vector)
-;; - canon: map from (Rust) e-class, type to (Racket) e-class
-;; - ctx: the standard variable context
-(struct regraph (eclasses types leaf? constants parents canon ctx))
-
-;; Returns all representatations (and their types) in the current platform.
-(define (all-reprs/types [pform (*active-platform*)])
-  (remove-duplicates (cons 'array
-                           (append-map (lambda (repr) (list repr (representation-type repr)))
-                                       (platform-reprs pform)))))
-
-;; Returns the type(s) of an enode so it can be placed in the proper e-class.
-;; Typing rules:
-;;  - numbers: every real representation (or real type)
-;;  - variables: lookup in the context
-;;  - `if`: type is every representation (or type) [can prune incorrect ones]
-;;  - `approx`: every real representation [can prune incorrect ones]
-;;  - ops/impls: its output type/representation
-;; NOTE: we can constrain "every" type by using the platform.
-(define (enode-type enode ctx)
-  (match enode
-    [(? number?) (cons 'real (platform-reprs (*active-platform*)))] ; number
-    [(? symbol?) ; variable
-     (define var (egg-var->var enode ctx))
-     (define repr (context-lookup ctx var))
-     (list repr (representation-type repr))]
-    [(cons f _) ; application
-     (cond
-       [(eq? f '$approx) (platform-reprs (*active-platform*))]
-       [(string-prefix? (symbol->string f) "sound-") (list 'real)]
-       [else
-        (filter values
-                (list (and (impl-exists? f) (impl-info f 'otype))
-                      (and (operator-exists? f) (operator-info f 'otype))))])]))
-
-;; Rebuilds an e-node using typed e-classes
-(define (rebuild-enode enode type lookup)
-  (match enode
-    [(? number?) enode] ; number
-    [(? symbol?) enode] ; variable
-    [(cons f ids) ; application
-     (cond
-       [(eq? f '$approx) ; approx node
-        (define spec (u32vector-ref ids 0))
-        (define impl (u32vector-ref ids 1))
-        (list '$approx (lookup spec (representation-type type)) (lookup impl type))]
-       [(string-prefix? (~a f) "sound-")
-        (define op (string->symbol (substring (symbol->string f) (string-length "sound-"))))
-        (list* op
-               (map (λ (x) (lookup (u32vector-ref ids x) 'real))
-                    (range (- (u32vector-length ids) 1))))]
-       [else
-        (define itypes
-          (cond
-            [(representation? type) (impl-info f 'itype)]
-            [else (spec-arg-types f (u32vector-length ids))]))
-        ; unsafe since we don't check that |itypes| = |ids|
-        ; optimize for common cases to avoid extra allocations
-        (cons
-         f
-         (match itypes
-           [(list) '()]
-           [(list t1) (list (lookup (u32vector-ref ids 0) t1))]
-           [(list t1 t2) (list (lookup (u32vector-ref ids 0) t1) (lookup (u32vector-ref ids 1) t2))]
-           [(list t1 t2 t3)
-            (list (lookup (u32vector-ref ids 0) t1)
-                  (lookup (u32vector-ref ids 1) t2)
-                  (lookup (u32vector-ref ids 2) t3))]
-           [_ (map lookup (u32vector->list ids) itypes)]))])]))
-
-;; Splits untyped eclasses into typed eclasses.
-;; Nodes are duplicated across their possible types.
-(define (split-untyped-eclasses ptr ctx)
-  (define eclass-ids (egraph_get_eclasses ptr))
-  (define max-id
-    (for/fold ([current-max 0]) ([egg-id (in-u32vector eclass-ids)])
-      (max current-max egg-id)))
-  (define egg-id->idx (make-u32vector (+ max-id 1)))
-  (for ([egg-id (in-u32vector eclass-ids)]
-        [idx (in-naturals)])
-    (u32vector-set! egg-id->idx egg-id idx))
-
-  (define types (all-reprs/types))
-  (define type->idx (make-hash))
-  (for ([type (in-list types)]
-        [idx (in-naturals)])
-    (hash-set! type->idx type idx))
-  (define num-types (hash-count type->idx))
-
-  ; maps (idx, type) to type eclass id
-  (define (idx+type->id idx type)
-    (+ (* idx num-types) (hash-ref type->idx type)))
-
-  ; maps (untyped eclass id, type) to typed eclass id
-  (define (lookup-id eid type)
-    (idx+type->id (u32vector-ref egg-id->idx eid) type))
-
-  ; allocate enough eclasses for every (egg-id, type) combination
-  (define n (* (u32vector-length eclass-ids) num-types))
-  (define id->eclass (make-vector n '()))
-  (define id->parents (make-vector n '()))
-  (define id->leaf? (make-vector n #f))
-
-  ; for each eclass, extract the enodes
-  ;  <enode> ::= <symbol>
-  ;            | <number>
-  ;            | (<symbol> . <u32vector>)
-  ; NOTE: nodes in typed eclasses are reversed relative
-  ; to their position in untyped eclasses
-  (for ([eid (in-u32vector eclass-ids)]
-        [idx (in-naturals)])
-    (define enodes (egraph-get-eclass ptr eid))
-    (for ([enode (in-vector enodes)])
-      ; get all possible types for the enode
-      ; lookup its correct eclass and add the rebuilt node
-      (define types (enode-type enode ctx))
-      (for ([type (in-list types)])
-        (define id (idx+type->id idx type))
-        (define enode* (rebuild-enode enode type lookup-id))
-        (vector-set! id->eclass id (cons enode* (vector-ref id->eclass id)))
-        (match enode*
-          [(list _ ids ...)
-           #:when (null? ids)
-           (vector-set! id->leaf? id #t)]
-          [(list _ ids ...)
-           (for ([child-id (in-list ids)])
-             (vector-set! id->parents child-id (cons id (vector-ref id->parents child-id))))]
-          [(? symbol?) (vector-set! id->leaf? id #t)]
-          [(? number?) (vector-set! id->leaf? id #t)]))))
-
-  ; dedup `id->parents` values
-  (for ([id (in-range n)])
-    (vector-set! id->parents id (list->vector (remove-duplicates (vector-ref id->parents id)))))
-  (values id->eclass id->parents id->leaf? eclass-ids egg-id->idx type->idx))
-
-;; TODO: reachable from roots?
-;; Prunes e-nodes that are not well-typed.
-;; An e-class is well-typed if it has one well-typed node
-;; A node is well-typed if all of its child e-classes are well-typed.
-(define (prune-ill-typed! id->eclass id->parents id->leaf?)
-  (define n (vector-length id->eclass))
-
-  ;; is the e-class well-typed?
-  (define typed?-vec (make-vector n #f))
-  (define (eclass-well-typed? id)
-    (vector-ref typed?-vec id))
-
-  ;; is the e-node well-typed?
-  (define (enode-typed? enode)
-    (or (number? enode) (symbol? enode) (and (list? enode) (andmap eclass-well-typed? (cdr enode)))))
-
-  ; mark all well-typed e-classes and prune nodes that are not well-typed
-  (define (check-typed! dirty?-vec)
-    (define rerun? #f)
-    (for ([id (in-range n)]
-          [dirty? (in-vector dirty?-vec)]
-          [typed? (in-vector typed?-vec)]
-          [eclass (in-vector id->eclass)]
-          [parent-ids (in-vector id->parents)]
-          #:when dirty?)
-      (vector-set! dirty?-vec id #f)
-      (when (and (not typed?) (ormap enode-typed? eclass))
-        (vector-set! typed?-vec id #t)
-        (for ([parent-id (in-vector parent-ids)])
-          (vector-set! dirty?-vec parent-id #t)
-          (when (< parent-id id)
-            (set! rerun? #t)))))
-    (when rerun?
-      (check-typed! dirty?-vec)))
-
-  (check-typed! (vector-copy id->leaf?))
-  (for ([id (in-range n)])
-    (define eclass (vector-ref id->eclass id))
-    (vector-set! id->eclass id (filter enode-typed? eclass)))
-
-  ; sanity check: every child id points to a non-empty e-class
-  (for ([id (in-range n)])
-    (define eclass (vector-ref id->eclass id))
-    (for ([enode (in-list eclass)])
-      (match enode
-        [(list _ ids ...)
-         (for ([id (in-list ids)]
-               #:when (null? (vector-ref id->eclass id)))
-           (error 'prune-ill-typed!
-                  "eclass ~a is empty, eclasses ~a"
-                  id
-                  (for/vector #:length n
-                              ([id (in-range n)])
-                    (list id (vector-ref id->eclass id)))))]
-        [_ (void)]))))
-
-;; Rebuilds eclasses and associated data after pruning.
-(define (rebuild-eclasses id->eclass eclass-ids egg-id->idx type->idx)
-  (define n (vector-length id->eclass))
-  (define remap (make-vector n #f))
-
-  ; build the id map
-  (define n* 0)
-  (for ([id (in-range n)])
-    (define eclass (vector-ref id->eclass id))
-    (unless (null? eclass)
-      (vector-set! remap id n*)
-      (set! n* (add1 n*))))
-
-  ; invert `type->idx` map
-  (define idx->type (make-hash))
-  (define num-types (hash-count type->idx))
-  (for ([(type idx) (in-hash type->idx)])
-    (hash-set! idx->type idx type))
-
-  ; rebuild eclass and type vectors
-  ; transform each eclass from a list to a vector
-  (define eclasses (make-vector n* #f))
-  (define types (make-vector n* #f))
-  (for ([id (in-range n)])
-    (define id* (vector-ref remap id))
-    (when id*
-      (define eclass (vector-ref id->eclass id))
-      (vector-set! eclasses
-                   id*
-                   (for/vector #:length (length eclass)
-                               ([enode (in-list eclass)])
-                     (match enode
-                       [(? number?) enode]
-                       [(? symbol?) enode]
-                       [(list op ids ...)
-                        (define ids* (map (lambda (id) (vector-ref remap id)) ids))
-                        (cons op ids*)])))
-      (vector-set! types id* (hash-ref idx->type (modulo id num-types)))))
-
-  ; build the canonical id map
-  (define egg-id->id (make-hash))
-  (for ([eid (in-u32vector eclass-ids)])
-    (define idx (u32vector-ref egg-id->idx eid))
-    (define id0 (* idx num-types))
-    (for ([id (in-range id0 (+ id0 num-types))])
-      (define id* (vector-ref remap id))
-      (when id*
-        (define type (vector-ref types id*))
-        (hash-set! egg-id->id (cons eid type) id*))))
-
-  (values eclasses types egg-id->id))
-
-;; Splits untyped eclasses into typed eclasses,
-;; keeping only the subset of enodes that are well-typed.
-(define (make-typed-eclasses ptr ctx)
-  ;; Step 1: split Rust-eclasses by type
-  (define-values (id->eclass id->parents id->leaf? eclass-ids egg-id->idx type->idx)
-    (split-untyped-eclasses ptr ctx))
-
-  ;; Step 2: keep well-typed e-nodes
-  ;; An e-class is well-typed if it has one well-typed node
-  ;; A node is well-typed if all of its child e-classes are well-typed.
-  (prune-ill-typed! id->eclass id->parents id->leaf?)
-
-  ;; Step 3: remap e-classes
-  ;; Any empty e-classes must be removed, so we re-map every id
-  (rebuild-eclasses id->eclass eclass-ids egg-id->idx type->idx))
-
-;; Analyzes eclasses for their properties.
-;; The result are vector-maps from e-class ids to data.
-;;  - parents: parent e-classes (as a vector)
-;;  - leaf?: does the e-class contain a leaf node
-;;  - constants: the e-class constant (if one exists)
-(define (analyze-eclasses eclasses)
-  (define n (vector-length eclasses))
-  (define parents (make-vector n '()))
-  (define leaf? (make-vector n '#f))
-  (define constants (make-vector n #f))
-  (for ([id (in-range n)])
-    (define eclass (vector-ref eclasses id))
-    (for ([enode eclass]) ; might be a list or vector
-      (match enode
-        [(? number? n)
-         (vector-set! leaf? id #t)
-         (vector-set! constants id n)]
-        [(? symbol?) (vector-set! leaf? id #t)]
-        [(list _ ids ...)
-         (when (null? ids)
-           (vector-set! leaf? id #t))
-         (for ([child-id (in-list ids)])
-           (vector-set! parents child-id (cons id (vector-ref parents child-id))))])))
-
-  ; parent map: remove duplicates, convert lists to vectors
-  (for ([id (in-range n)])
-    (define ids (remove-duplicates (vector-ref parents id)))
-    (vector-set! parents id (list->vector ids)))
-
-  (values parents leaf? constants))
-
-;; Constructs a Racket egraph from an S-expr representation of
-;; an egraph and data to translate egg IR to herbie IR.
-(define (make-regraph ptr ctx)
-  ;; split the e-classes by type
-  (define-values (eclasses types canon) (make-typed-eclasses ptr ctx))
-
-  ;; analyze each eclass
-  (define-values (parents leaf? constants) (analyze-eclasses eclasses))
-
-  ; construct the `regraph` instance
-  (regraph eclasses types leaf? constants parents canon ctx))
-
-(define (regraph-nodes->json regraph)
-  (define cost (platform-node-cost-proc (*active-platform*)))
-  (for/hash ([n (in-naturals)]
-             [eclass (in-vector (regraph-eclasses regraph))]
-             #:when true
-             [k (in-naturals)]
-             [enode eclass])
-    (define type (vector-ref (regraph-types regraph) n))
-    (define cost
-      (if (representation? type)
-          (match enode
-            [(? number?) (platform-repr-cost (*active-platform*) type)]
-            [(? symbol?) 0]
-            [(list '$approx x y) 0]
-            [(list op args ...) (impl-info op 'cost)])
-          1))
-    (values (string->symbol (format "~a.~a" n k))
-            (hash 'op
-                  (~a (if (list? enode)
-                          (car enode)
-                          enode))
-                  'children
-                  (if (list? enode)
-                      (map (lambda (e) (format "~a.0" e)) (cdr enode))
-                      '())
-                  'eclass
-                  (~a n)
-                  'cost
-                  cost))))
-
-;; Egraph node has children.
-;; Nullary operators have no children!
-(define (node-has-children? node)
-  (and (pair? node) (pair? (cdr node))))
-
-;; Computes an analysis for each eclass.
-;; Takes a regraph and an procedure taking the analysis, an eclass, and
-;; its eclass id producing a non-`#f` result when the parents of the eclass
-;; need to be revisited. Result is a vector where each entry is
-;; the eclass's analysis.
-(define (regraph-analyze regraph eclass-proc #:analysis [analysis #f])
-  (define eclasses (regraph-eclasses regraph))
-  (define leaf? (regraph-leaf? regraph))
-  (define parents (regraph-parents regraph))
-  (define n (vector-length eclasses))
-
-  ; set analysis if not provided
-  (unless analysis
-    (set! analysis (make-vector n #f)))
-  (define dirty?-vec (vector-copy leaf?)) ; visit eclass on next pass?
-  (define changed?-vec0 (make-vector n #f)) ; eclass was changed last iteration
-  (define changed?-vec*0 (make-vector n #f)) ; eclass changed this iteration
-
-  ; run the analysis
-  (let sweep! ([iter 0]
-               [changed?-vec changed?-vec0]
-               [changed?-vec* changed?-vec*0])
-    (define rerun? #f)
-    (for ([id (in-range n)]
-          [dirty-this? (in-vector dirty?-vec)]
-          [eclass (in-vector eclasses)]
-          [parent-ids (in-vector parents)]
-          #:when dirty-this?)
-      (vector-set! dirty?-vec id #f)
-      (when (eclass-proc analysis changed?-vec iter eclass id)
-        ; eclass analysis was updated: need to revisit the parents
-        ; expose updates to later eclasses in this iteration
-        (vector-set! changed?-vec id #t)
-        (vector-set! changed?-vec* id #t)
-        (for ([parent-id (in-vector parent-ids)])
-          (vector-set! dirty?-vec parent-id #t)
-          (when (<= parent-id id)
-            (set! rerun? #t)))))
-    ; if rerun, analysis has not converged so loop
-    (when rerun?
-      (vector-fill! changed?-vec #f)
-      (sweep! (add1 iter) changed?-vec* changed?-vec)))
-
-  ; Invariant: all eclasses have an analysis
-  (for ([id (in-range n)]
-        [eclass-analysis (in-vector analysis)]
-        #:unless eclass-analysis)
-    (define types (regraph-types regraph))
-    (error 'regraph-analyze
-           "analysis not run on all eclasses: ~a ~a"
-           eclass-proc
-           (for/vector #:length n
-                       ([id (in-range n)]
-                        [type (in-vector types)]
-                        [eclass (in-vector eclasses)]
-                        [eclass-analysis (in-vector analysis)])
-             (list id type eclass eclass-analysis))))
-
-  analysis)
-
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; Regraph typed extraction
-;;
-;; Typed extraction is ideal for extracting specifications from an egraph.
-;; By "typed", we refer to the output "representation" of a given operator.
-;; This style of extractor associates to each eclass the best
-;; (cost, node) pair for each possible output type in the eclass.
-;; The extractor procedure takes an eclass id and an output type.
-;;
-;; Typed cost functions take:
-;;  - the regraph we are extracting from
-;;  - the node we are computing cost for
-;;  - 3 argument procedure taking:
-;;       - an eclass id
-;;       - an output type
-;;       - a default failure value
-;;
-
-;; The typed extraction algorithm.
-;; Extraction is partial, that is, the result of the extraction
-;; procedure is `#f` if extraction finds no well-typed program
-;; at a particular id with a particular output type.
-(define ((typed-egg-block-extractor block-extract-to) regraph)
-  (define eclasses (regraph-eclasses regraph))
-  (define types (regraph-types regraph))
-  (define n (vector-length eclasses))
-
-  ; e-class costs
-  (define costs (make-vector n #f))
-
-  ; looks up the cost
-  (define (unsafe-eclass-cost id)
-    (car (vector-ref costs id)))
-
-  ; do its children e-classes have a cost
-  (define (node-ready? node)
-    (match node
-      [(? number?) #t]
-      [(? symbol?) #t]
-      [(list '$approx _ impl) (vector-ref costs impl)]
-      [(list _ ids ...) (andmap (lambda (id) (vector-ref costs id)) ids)]))
-
-  ; computes cost of a node (as long as each of its children have costs)
-  (define (node-cost node type)
-    (and (node-ready? node) (platform-egg-cost-proc regraph node type unsafe-eclass-cost)))
-
-  ; updates the cost of the current eclass.
-  ; returns whether the cost of the current eclass has improved.
-  (define (eclass-set-cost! _ changed?-vec iter eclass id)
-    (define type (vector-ref types id))
-    (define updated? #f)
-
-    ; update cost information
-    (define (update-cost! new-cost node)
-      (when new-cost
-        (define prev-cost&node (vector-ref costs id))
-        (when (or (not prev-cost&node) ; first cost
-                  (< new-cost (car prev-cost&node))) ; better cost
-          (vector-set! costs id (cons new-cost node))
-          (set! updated? #t))))
-
-    ; optimization: we only need to update node cost as needed.
-    ;  (i) terminals, nullary operators: only compute once
-    ;  (ii) non-nullary operators: compute when any of its child eclasses
-    ;       have their analysis updated
-    (define (node-requires-update? node)
-      (if (node-has-children? node)
-          (ormap (lambda (id) (vector-ref changed?-vec id)) (cdr node))
-          (= iter 0)))
-
-    ; iterate over each node
-    (for ([node (in-vector eclass)]
-          #:when (node-requires-update? node))
-      (define new-cost (node-cost node type))
-      (update-cost! new-cost node))
-
-    updated?)
-
-  ; run the analysis
-  (regraph-analyze regraph eclass-set-cost! #:analysis costs)
-
-  (define ctx (regraph-ctx regraph))
-  (define-values (add-id add-enode) (egg-nodes->block costs block-extract-to ctx))
-  ;; These functions provide a setup to extract nodes into block-extract-to from nodes
-  (list add-id add-enode))
-
-(define (egg-nodes->block egg-nodes block ctx)
-  (define (eggref id)
-    (cdr (vector-ref egg-nodes id)))
-
-  (define memo (make-hash))
-
-  (define (add-enode enode type)
-    (define enode*
-      (match enode
-        [(? number?)
-         (if (representation? type)
-             (literal enode (representation-name type))
-             enode)]
-        [(? symbol?)
-         (if (string-prefix? (symbol->string enode) "$var")
-             (egg-var->var enode ctx)
-             enode)]
-        [(list '$approx spec impl)
-         (define spec-type
-           (if (representation? type)
-               (representation-type type)
-               type))
-         (approx (val-idx (add-id spec spec-type)) (val-idx (add-id impl type)))]
-        [(list impl args ...)
-         (define args*
-           (for/list ([arg-id (in-list args)]
-                      [arg-type (in-list (if (representation? type)
-                                             (impl-info impl 'itype)
-                                             (spec-arg-types impl (length args))))])
-             (val-idx (add-id arg-id arg-type))))
-         (cons impl args*)]))
-    (unsafe-block-push! block enode*))
-
-  (define (add-id id type)
-    (define key (cons id type))
-    (define idx (hash-ref! memo key (λ () (add-enode (eggref id) type))))
-    (val block idx))
-
-  (values add-id (λ (enode type) (val block (add-enode enode type)))))
-
-;; Is fractional with odd denominator.
-(define (fraction-with-odd-denominator? frac)
-  (cond
-    [(rational? frac)
-     (define denom (denominator frac))
-     (and (> denom 1) (odd? denom))]
-    [else #f]))
-
-;; Decompose an e-node representing an impl of `(pow b e)`.
-;; Returns either `#f` or the `(cons b e)`
-(define (pow-impl-args impl args)
-  (define vars (impl-info impl 'vars))
-  (match (impl-info impl 'spec)
-    [(list 'pow b e)
-     #:when (set-member? vars e)
-     (define env (map cons vars args))
-     (define b* (dict-ref env b b))
-     (define e* (dict-ref env e e))
-     (cons b* e*)]
-    [_ #f]))
-
-;; Old cost model version
-(define (default-egg-cost-proc regraph node rec)
-  (match node
-    [(? number?) 1]
-    [(? symbol?) 1]
-    ; approx node
-    [(list '$approx _ impl) (rec impl)]
-    [(list (? impl-exists? impl) args ...)
-     (match (pow-impl-args impl args)
-       [(cons _ e)
-        #:when (let ([n (vector-ref (regraph-constants regraph) e)])
-                 (fraction-with-odd-denominator? n))
-        +inf.0]
-       [_ (apply + 1 (map rec args))])]
-    [(list 'pow b e)
-     (define n (vector-ref (regraph-constants regraph) e))
-     (if (fraction-with-odd-denominator? n)
-         +inf.0
-         (+ 1 (rec b) (rec e)))]
-    [(list _ args ...) (apply + 1 (map rec args))]))
-
-;; Per-node cost function according to the platform
-;; `rec` takes an eclass id.
-(define (platform-egg-cost-proc regraph node type rec)
-  (cond
-    [(representation? type)
-     (define node-cost-proc (platform-node-cost-proc (*active-platform*)))
-     (match node
-       [(? number? n) ((node-cost-proc (literal n type)))]
-       ; variables
-       [(? symbol?) 0]
-       ; approx node
-       [(list '$approx _ impl) (rec impl)]
-       [(list (? impl-exists? impl) args ...) ; impls
-        (match (pow-impl-args impl args)
-          [(cons _ e)
-           #:when (let ([n (vector-ref (regraph-constants regraph) e)])
-                    (fraction-with-odd-denominator? n))
-           +inf.0]
-          [_
-           (define cost-proc (node-cost-proc node))
-           (apply cost-proc (map rec args))])])]
-    [else (default-egg-cost-proc regraph node rec)]))
-
-(module+ test
-  (define cost-regraph (regraph #() #() #f (vector #f #f 2/3 1/2) #() #hash() ctx))
-  (define (test-rec _)
-    1)
-  (check-equal? (platform-egg-cost-proc cost-regraph '(pow.f64 0 2) <binary64> test-rec) +inf.0)
-  (check-not-equal? (platform-egg-cost-proc cost-regraph '(pow.f64 0 3) <binary64> test-rec) +inf.0))
-
-;; Extracts the best expression according to the extractor.
-;; Result is a single element list.
-(define (regraph-extract-best regraph extract id type)
-  (define canon (regraph-canon regraph))
-  ; Extract functions to extract exprs from egraph
-  (match-define (list extract-id _) extract)
-  ; extract expr
-  (define key (cons id type))
-  (define id* (hash-ref canon key #f))
-  (cond
-    ; at least one extractable expression
-    [id* (list (extract-id id* type))]
-    ; no extractable expressions
-    [else (list)]))
-
-;; Extracts multiple expressions according to the extractor
-(define (regraph-extract-variants regraph extract id type)
-  ; regraph fields
-  (define eclasses (regraph-eclasses regraph))
-  (define canon (regraph-canon regraph))
-  ; Functions for egg-extraction
-  (match-define (list _ extract-enode) extract)
-  ; extract expressions
-  (define key (cons id type))
-  (cond
-    ; at least one extractable expression
-    [(hash-has-key? canon key)
-     (define id* (hash-ref canon key))
-
-     (remove-duplicates (for/list ([enode (vector-ref eclasses id*)])
-                          (extract-enode enode type))
-                        #:key val-idx)]
-    [else (list)]))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Scheduler
@@ -1077,7 +540,7 @@
   iteration-data)
 
 (define (egraph-analyze-rewrite-impact block vs ctx iter)
-  (define egg-graph (egraph_create))
+  (define egg-graph (egraph_create (platform-extraction-cost-table)))
   (egraph-add-exprs egg-graph block vs ctx)
   (egraph-run-rules egg-graph '())
   (when (> iter 0)
@@ -1095,9 +558,9 @@
   (define final-size (size-after egg-graph (*rules*)))
   (values initial-size final-size results))
 
-(define (egraph-run-schedule block vs schedule ctx)
+(define (egraph-run-schedule block vs schedule ctx root-reprs)
   ; allocate the e-graph
-  (define egg-graph (egraph_create))
+  (define egg-graph (egraph_create (platform-extraction-cost-table)))
 
   ; insert expressions into the e-graph
   (define root-ids (egraph-add-exprs egg-graph block vs ctx))
@@ -1109,12 +572,16 @@
         (*node-limit*)))
 
   ; run the schedule
+  (define lower-roots #f)
   (for/fold ([rewrite-initial-size (iteration-data-num-nodes (last rebuild-data))])
             ([step (in-list schedule)])
     (define iteration-data
       (match step
         ['lower
-         (define rules (convert-rules (platform-lowering-rules)))
+         (define-values (markers leaves) (seed-do-lower-eclasses! egg-graph ctx root-ids root-reprs))
+         (seed-typed-leaves! egg-graph leaves)
+         (set! lower-roots markers)
+         (define rules (convert-rules (platform-do-lowering-rules)))
          (egraph-run-rules egg-graph rules #:iter-limit 1 #:scheduler 'simple)]
         ['unsound
          (define rules (convert-rules (*sound-removal-rules*)))
@@ -1136,8 +603,13 @@
 
   ; root eclasses may have changed
   (define root-ids* (map (lambda (id) (egraph_find egg-graph id)) root-ids))
+  (define lower-roots*
+    (and lower-roots
+         (for/list ([root-lower-ids (in-list lower-roots)])
+           (for/hash ([(repr id) (in-hash root-lower-ids)])
+             (values repr (egraph_find egg-graph id))))))
   ; return what we need
-  (values root-ids* egg-graph))
+  (values root-ids* lower-roots* egg-graph))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Public API
@@ -1151,7 +623,7 @@
 
 ;; Herbie's version of an egg runner.
 ;; Defines parameters for running rewrite rules with egg
-(struct egg-runner (block schedule ctx new-roots egg-graph)
+(struct egg-runner (block schedule ctx new-roots lower-roots egg-graph)
   #:transparent ; for equality
   #:methods gen:custom-write ; for abbreviated printing
   [(define (write-proc alt port mode)
@@ -1162,8 +634,9 @@
 ;; The schedule is a list of step symbols:
 ;;  - `rewrite`: run rewrite rules up to node limit with backoff scheduler
 ;;  - `unsound`: run sound-removal rules for 1 iteration with simple scheduler
-;;  - `lower`: run lowering rules for 1 iteration with simple scheduler
-(define (make-egraph block vs schedule ctx)
+;;  - `lower`: seed and run do-lower rules for 1 iteration
+;; `#:root-reprs` preserves requested output types when specs erase casts.
+(define (make-egraph block vs schedule ctx #:root-reprs [root-reprs #f])
   (define (oops! fmt . args)
     (apply error 'verify-schedule! fmt args))
   ; verify the schedule
@@ -1171,10 +644,84 @@
     (unless (memq step '(lower unsound rewrite))
       (oops! "unknown schedule step `~a`" step)))
 
-  (define-values (root-ids egg-graph) (egraph-run-schedule block vs schedule ctx))
+  (define-values (root-ids lower-roots egg-graph)
+    (egraph-run-schedule block vs schedule ctx root-reprs))
 
   ; make the runner
-  (egg-runner block schedule ctx root-ids egg-graph))
+  (egg-runner block schedule ctx root-ids lower-roots egg-graph))
+
+(module+ test
+  (require "../syntax/load-platform.rkt")
+  (activate-platform! "c")
+  (test-case "do-lower terms produce implementations"
+    (define ctx (context '(x) <binary64> (list <binary64>)))
+    (define-values (block vs) (progs->block (list '(+ x 1)) #:ctx ctx))
+    (define reprs (list <binary64>))
+    (define runner (make-egraph block vs '(lower) ctx #:root-reprs reprs))
+    (define vals (egraph-best runner block reprs))
+    (check-equal? (car ((block-exprs block) (first (first vals)))) '+.f64))
+
+  (test-case "do-lower terms handle nullary implementations"
+    (define ctx (context '() <binary64> '()))
+    (define-values (block vs) (progs->block (list '(PI)) #:ctx ctx))
+    (define reprs (list <binary64>))
+    (define runner (make-egraph block vs '(lower) ctx #:root-reprs reprs))
+    (define vals (egraph-best runner block reprs))
+    (check-equal? ((block-exprs block) (first (first vals))) '(PI.f64)))
+
+  (test-case "do-lower terms use typed leaf rules"
+    (define ctx (context '(x) <binary64> (list <binary64>)))
+    (define-values (block vs) (progs->block (list 'x 1) #:ctx ctx))
+    (define reprs (list <binary64> <binary64>))
+    (define runner (make-egraph block vs '(lower) ctx #:root-reprs reprs))
+    (define vals (egraph-best runner block reprs))
+    (check-equal? (val-def (first (first vals))) 'x)
+    (check-equal? (val-def (first (second vals))) (literal 1 'binary64)))
+
+  (test-case "do-lower terms support nested array representations"
+    (define vec (make-array-representation <binary64> <binary64> <binary64>))
+    (define mat (make-array-representation vec vec vec))
+    (define ctx (context '(x) mat (list mat)))
+    (define-values (block vs) (progs->block (list 'x) #:ctx ctx))
+    (define reprs (list mat))
+    (define runner (make-egraph block vs '(lower) ctx #:root-reprs reprs))
+    (define vals (egraph-best runner block reprs))
+    (check-equal? (val-def (first (first vals))) 'x))
+
+  (test-case "do-lower preserves mixed-precision root representations"
+    (dynamic-wind (lambda () (activate-platform! "herbie20"))
+                  (lambda ()
+                    (define ctx (context '(x) <binary64> (list <binary32>)))
+                    (define impl-block (block-empty ctx))
+                    (define impl-v (block-add! impl-block '(binary32->binary64 x)))
+                    (define spec-block (block-empty ctx))
+                    (define spec-vs
+                      (block-to-spec! impl-block spec-block (list impl-v (block-add! impl-block 'x))))
+                    (define reprs (list <binary64> <binary32>))
+                    (define runner (make-egraph spec-block spec-vs '(lower) ctx #:root-reprs reprs))
+                    (define vals (egraph-best runner impl-block reprs))
+                    (check-equal? (map (block-exprs impl-block) (map first vals))
+                                  '((binary32->binary64 x) x)))
+                  (lambda () (activate-platform! "c")))))
+
+(module+ test
+  (test-case "do-lower converts mixed-precision arguments"
+    (dynamic-wind
+     (lambda () (activate-platform! "herbie20"))
+     (lambda ()
+       (define ctx (context '(x) <binary64> (list <binary32>)))
+       (define-values (block vs) (progs->block (list '(+ x 1)) #:ctx ctx))
+       (define runner (make-egraph block vs '(lower) ctx #:root-reprs (list <binary64>)))
+       (define exprs
+         (map (block-exprs block) (first (egraph-variations runner block (list <binary64>)))))
+       (check-not-false
+        (member (list '+.f64 (list 'binary32->binary64 'x) (literal 1 'binary64)) exprs equal?))
+       (check-false (for/or ([expr (in-list exprs)])
+                      (and (list? expr)
+                           (= (length expr) 3)
+                           (eq? (first expr) '+.f64)
+                           (equal? (second expr) 'x)))))
+     (lambda () (activate-platform! "c")))))
 
 (module+ test
   (require "../syntax/load-platform.rkt")
@@ -1192,26 +739,6 @@
                    (match enode
                      [(list '/ _ ...) #t]
                      [_ #f])))))
-
-(define (regraph-dump regraph root-ids reprs)
-  (define dump-dir "dump-egg")
-  (unless (directory-exists? dump-dir)
-    (make-directory dump-dir))
-  (define name
-    (for/first ([i (in-naturals)]
-                #:unless (file-exists? (build-path dump-dir (format "~a.json" i))))
-      (build-path dump-dir (format "~a.json" i))))
-  (define nodes (regraph-nodes->json regraph))
-  (define canon (regraph-canon regraph))
-  (define roots
-    (filter values
-            (for/list ([id (in-list root-ids)]
-                       [type (in-list reprs)])
-              (hash-ref canon (cons id type) #f))))
-  (call-with-output-file
-   name
-   #:exists 'replace
-   (lambda (p) (write-json (hash 'nodes nodes 'root_eclasses (map ~a roots) 'class_data (hash)) p))))
 
 (define (egraph-equal? runner start end)
   (define ctx (egg-runner-ctx runner))
@@ -1237,51 +764,118 @@
     (error 'egraph-prove "proof extraction failed between`~a` and `~a`" start end))
   proof)
 
-(define (egraph-best runner block reprs)
+(define/reset *platform-extraction-cost-cache* (make-hasheq))
+
+(define (platform-extraction-cost-table)
+  (hash-ref!
+   (*platform-extraction-cost-cache*)
+   (*active-platform*)
+   (lambda ()
+     (define (scaled-cost cost)
+       (inexact->exact (round (* cost 1000))))
+     (define repr-costs
+       (for/list ([repr (in-list (platform-reprs (*active-platform*)))])
+         (format "repr\t~a\t~a"
+                 (representation->token repr)
+                 (scaled-cost (platform-repr-cost (*active-platform*) repr)))))
+     (define impl-costs
+       (filter values
+               (for/list ([impl (in-list (platform-impls (*active-platform*)))])
+                 (define cost (impl-info impl 'cost))
+                 (match (impl-info impl 'aggregate)
+                   [(if-cost base) (format "impl\t~a\tif\t~a" impl (scaled-cost base))]
+                   [(== +) (format "impl\t~a\tsum\t~a" impl (scaled-cost cost))]
+                   ;; Preserve the existing AstSize fallback for arbitrary Racket aggregates.
+                   [_ #f]))))
+     (define pow-exponents
+       (for/list ([impl (in-list (platform-impls (*active-platform*)))])
+         (match (impl-info impl 'spec)
+           [(list 'pow _ exponent)
+            (define exponent-idx
+              (for/first ([var (in-list (impl-info impl 'vars))]
+                          [i (in-naturals)]
+                          #:when (equal? var exponent))
+                i))
+            (and exponent-idx (format "pow\t~a\t~a" impl exponent-idx))]
+           [_ #f])))
+     (string-join (append repr-costs impl-costs (filter values pow-exponents)) "\n"))))
+
+;; Egg selects one node per class. Only read nodes reachable from requested
+;; roots, sharing block values by class and precision.
+(define (extract-best runner block)
   (define ctx (egg-runner-ctx runner))
-  (define root-ids (egg-runner-new-roots runner))
-  (define egg-graph (egg-runner-egg-graph runner))
+  (define graph (egg-runner-egg-graph runner))
+  (define indices (egraph_best_nodes graph))
+  (define vals (make-hash))
+  (define (add-node id repr)
+    (hash-ref! vals
+               (cons id repr)
+               (lambda ()
+                 (define idx (u32vector-ref indices id))
+                 (match (and (positive? idx) (egraph_get_node graph id (sub1 idx)))
+                   [#f #f]
+                   [(? number? n) (block-add! block (literal n (representation-name repr)))]
+                   [(? symbol? op)
+                    (block-add! block
+                                (if (string-prefix? (symbol->string op) "$var")
+                                    (egg-var->var op ctx)
+                                    (list op)))]
+                   [(cons (? typed-leaf-op?) children) (add-node (u32vector-ref children 0) repr)]
+                   [(cons op children)
+                    (define args (u32vector->list children))
+                    (block-add! block (cons op (map add-node args (impl-info op 'itype))))]))))
+  add-node)
 
-  ; Return empty results if unsound
-  (cond
-    [(egraph_is_unsound_detected egg-graph) (map (const empty) root-ids)]
-    [else
-     (define regraph (make-regraph egg-graph ctx))
-     (when (flag-set? 'dump 'egg)
-       (regraph-dump regraph root-ids reprs))
+(define (extraction-roots runner reprs)
+  (define graph (egg-runner-egg-graph runner))
+  (if (egraph_is_unsound_detected graph)
+      (map (const #f) reprs)
+      (for/list ([root (in-list (egg-runner-lower-roots runner))]
+                 [repr (in-list reprs)])
+        (hash-ref root repr #f))))
 
-     (define extract-id ((typed-egg-block-extractor block) regraph))
-
-     ; (Listof (Listof val))
-     (for/list ([id (in-list root-ids)]
-                [repr (in-list reprs)])
-       (regraph-extract-best regraph extract-id id repr))]))
+(define (egraph-best runner block reprs)
+  (define roots (extraction-roots runner reprs))
+  (define best (extract-best runner block))
+  (for/list ([id (in-list roots)]
+             [repr (in-list reprs)])
+    (define val (and id (best id repr)))
+    (if val
+        (list val)
+        '())))
 
 (define (egraph-variations runner block reprs)
-  (define ctx (egg-runner-ctx runner))
-  (define root-ids (egg-runner-new-roots runner))
-  (define egg-graph (egg-runner-egg-graph runner))
-
-  ; Return empty results if unsound
-  (cond
-    [(egraph_is_unsound_detected egg-graph) (map (const empty) root-ids)]
-    [else
-     (define regraph (make-regraph egg-graph ctx))
-     (when (flag-set? 'dump 'egg)
-       (regraph-dump regraph root-ids reprs))
-
-     (define extract-id ((typed-egg-block-extractor block) regraph))
-
-     ; (Listof (Listof val))
-     (for/list ([id (in-list root-ids)]
-                [repr (in-list reprs)])
-       (regraph-extract-variants regraph extract-id id repr))]))
+  ;; Keep each possible root operator, but extract its children optimally.
+  (define graph (egg-runner-egg-graph runner))
+  (define choices
+    (for/list ([root (in-list (extraction-roots runner reprs))])
+      (if root
+          (for/list ([node (in-vector (egraph-get-eclass graph root))]
+                     #:unless (do-lower-op? (car node)))
+            (cons (car node) (u32vector->list (cdr node))))
+          '())))
+  (define best (extract-best runner block))
+  (for/list ([nodes (in-list choices)]
+             [repr (in-list reprs)])
+    ;; Intern all children before their parents to preserve block order.
+    (define (children node)
+      (define op (car node))
+      (define types
+        (if (typed-leaf-op? op)
+            (list repr)
+            (impl-info op 'itype)))
+      (cons op (map best (cdr node) types)))
+    (define (variation node)
+      (match node
+        [(list (? typed-leaf-op?) val) val]
+        [(cons _ args) (and (andmap values args) (block-add! block node))]))
+    (remove-duplicates (filter-map variation (map children nodes)) #:key val-idx)))
 
 (define (deduplicate-exprs exprs ctxs)
   (define ctx (contexts-union ctxs))
   (define-values (block vs) (progs->block exprs #:ctx ctx))
   (define reprs (make-list (length vs) (context-repr ctx)))
-  (define runner (make-egraph block vs '(rewrite lower) ctx))
+  (define runner (make-egraph block vs '(rewrite lower) ctx #:root-reprs reprs))
   (define valss (egraph-best runner block reprs))
   (define block-pull (block-exprs block))
   (for/list ([orig-expr (in-list exprs)]

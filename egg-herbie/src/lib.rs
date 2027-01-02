@@ -2,7 +2,7 @@
 
 pub mod math;
 
-use egg::{BackoffScheduler, FromOp, Id, Language, SimpleScheduler, StopReason};
+use egg::{BackoffScheduler, Extractor, FromOp, Id, Language, SimpleScheduler, StopReason};
 use libc::{c_void, strlen};
 use math::*;
 
@@ -11,19 +11,23 @@ use std::ffi::{CStr, CString};
 use std::mem::{self, ManuallyDrop};
 use std::os::raw::c_char;
 use std::time::Duration;
-use std::{slice, sync::atomic::Ordering};
+use std::{slice, sync::atomic::Ordering, sync::Arc};
 
 pub struct Context {
     runner: Runner,
     rules: Vec<Rewrite>,
+    costs: Arc<ExtractionCosts>,
 }
 
 // I had to add $(rustc --print sysroot)/lib to LD_LIBRARY_PATH to get linking to work after installing rust with rustup
 #[no_mangle]
-pub unsafe extern "C" fn egraph_create() -> *mut Context {
+pub unsafe extern "C" fn egraph_create(costs: *const c_char) -> *mut Context {
     Box::into_raw(Box::new(Context {
         runner: Runner::new(Default::default()).with_explanations_enabled(),
         rules: vec![],
+        costs: Arc::new(ExtractionCosts::parse(
+            CStr::from_ptr(costs).to_str().unwrap(),
+        )),
     }))
 }
 
@@ -91,20 +95,24 @@ pub unsafe extern "C" fn egraph_add_node(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn egraph_copy(ptr: *mut Context) -> *mut Context {
-    // Safety: `ptr` was box allocated by `egraph_create`
-    let context = Box::from_raw(ptr);
+pub unsafe extern "C" fn egraph_union(ptr: *mut Context, left: u32, right: u32) {
+    let egraph = &mut (*ptr).runner.egraph;
+    egraph.union(Id::from(left as usize), Id::from(right as usize));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn egraph_copy(ptr: *const Context) -> *mut Context {
+    let context = &*ptr;
     let mut runner = Runner::new(Default::default())
         .with_explanations_enabled()
         .with_egraph(context.runner.egraph.clone());
     runner.roots = context.runner.roots.clone();
     runner.egraph.rebuild();
 
-    mem::forget(context);
-
     Box::into_raw(Box::new(Context {
         rules: vec![],
         runner,
+        costs: Arc::clone(&context.costs),
     }))
 }
 
@@ -352,4 +360,27 @@ pub unsafe extern "C" fn egraph_get_cost(ptr: *mut Context, node_id: u32, iter: 
     // Safety: `ptr` was box allocated by `egraph_create`
     let context = ManuallyDrop::new(Box::from_raw(ptr));
     find_cost(&context.runner, node_id, iter) as u32
+}
+
+// Class IDs can be sparse after unions. The original node table spans every ID.
+#[no_mangle]
+pub unsafe extern "C" fn egraph_id_limit(ptr: *const Context) -> u32 {
+    (*ptr).runner.egraph.nodes().len() as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn egraph_best_nodes(ptr: *const Context, indices: *mut u32) {
+    let context = &*ptr;
+    let graph = &context.runner.egraph;
+    let best = Extractor::new(graph, PlatformCost::new(graph, &context.costs));
+    let indices = slice::from_raw_parts_mut(indices, graph.nodes().len());
+    for class in graph.classes() {
+        // One-based index within the class; zero means no finite implementation.
+        indices[usize::from(class.id)] = if best.find_best_cost(class.id) == usize::MAX {
+            0
+        } else {
+            let node = best.find_best_node(class.id);
+            class.nodes.iter().position(|n| n == node).unwrap() as u32 + 1
+        };
+    }
 }

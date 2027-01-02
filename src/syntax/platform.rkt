@@ -9,6 +9,12 @@
          "generators.rkt"
          "block.rkt")
 
+;; Keep the base cost available to the Rust extractor.
+(struct if-cost (base)
+  #:transparent
+  #:property prop:procedure
+  (lambda (self condition then otherwise) (+ (if-cost-base self) condition (max then otherwise))))
+
 ;;; Platforms describe a set of representations, operator, and constants
 ;;; Herbie should use during its improvement loop. Platforms are just
 ;;; a "type signature" - they provide no implementations of floating-point
@@ -30,8 +36,11 @@
          platform-copy
          repr-exists?
          get-representation
+         representation->token
+         token->representation
          impl-exists?
          impl-info
+         (struct-out if-cost)
          prog->spec
          block-to-spec!
          get-fpcore-impl
@@ -179,11 +188,17 @@
     [`(array ,slots ...) (format "array<~a>" (string-join (map repr-name->token slots) ":"))]
     [_ (raise-herbie-error "Cannot name representation ~a" name)]))
 
+(define (representation->token repr)
+  (repr-name->token (representation-name repr)))
+
+(define (token->representation tok)
+  (get-representation (token->repr-name tok)))
+
 (define (array-impl-name repr)
-  (string->symbol (repr-name->token (representation-name repr))))
+  (string->symbol (representation->token repr)))
 
 (define (array-ref-impl-name repr idx)
-  (string->symbol (format "ref.~a.~a" idx (repr-name->token (representation-name repr)))))
+  (string->symbol (format "ref.~a.~a" idx (representation->token repr))))
 
 (define (ensure-array-representation! repr)
   (define pform (*active-platform*))

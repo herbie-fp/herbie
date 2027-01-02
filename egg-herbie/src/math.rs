@@ -5,10 +5,10 @@ use num_bigint::BigInt;
 use num_integer::Integer;
 use num_rational::Ratio;
 use num_traits::{One, Pow, Signed, Zero};
+use std::collections::HashMap;
 use std::str::FromStr;
 
 pub type Constant = num_rational::BigRational;
-pub type RecExpr = egg::RecExpr<Math>;
 pub type Pattern = egg::Pattern<Math>;
 pub type EGraph = egg::EGraph<Math, ConstantFold>;
 pub type Rewrite = egg::Rewrite<Math, ConstantFold>;
@@ -19,30 +19,98 @@ pub struct IterData {
     pub costs: Vec<(Id, usize)>,
 }
 
-// cost function similar to AstSize except it will
-// penalize `(pow _ p)` where p is a fraction
-pub struct AltCost<'a> {
-    pub egraph: &'a EGraph,
+enum OperatorCost {
+    Sum(usize),
+    If(usize),
 }
 
-impl<'a> AltCost<'a> {
-    pub fn new(egraph: &'a EGraph) -> Self {
-        Self { egraph }
+#[derive(Default)]
+pub struct ExtractionCosts {
+    operators: HashMap<String, OperatorCost>,
+    representations: HashMap<String, usize>,
+    pow_exponents: HashMap<String, usize>,
+}
+
+impl ExtractionCosts {
+    pub fn parse(serialized: &str) -> Self {
+        let mut costs = Self::default();
+        for line in serialized.lines() {
+            let fields = line.split('\t').collect::<Vec<_>>();
+            match fields.as_slice() {
+                ["repr", repr, cost] => {
+                    costs
+                        .representations
+                        .insert((*repr).to_string(), cost.parse().unwrap());
+                }
+                ["impl", op, aggregation, base] => {
+                    let base = base.parse().unwrap();
+                    let cost = match *aggregation {
+                        "sum" => OperatorCost::Sum(base),
+                        "if" => OperatorCost::If(base),
+                        _ => unreachable!("invalid aggregation"),
+                    };
+                    costs.operators.insert((*op).to_string(), cost);
+                }
+                ["pow", op, exponent] => {
+                    costs
+                        .pow_exponents
+                        .insert((*op).to_string(), exponent.parse().unwrap());
+                }
+                _ => unreachable!("invalid serialized platform extraction cost"),
+            }
+        }
+        costs
     }
 }
 
-impl<'a> CostFunction<Math> for AltCost<'a> {
+pub struct PlatformCost<'a> {
+    egraph: &'a EGraph,
+    costs: &'a ExtractionCosts,
+}
+
+impl<'a> PlatformCost<'a> {
+    pub fn new(egraph: &'a EGraph, costs: &'a ExtractionCosts) -> Self {
+        Self { egraph, costs }
+    }
+}
+
+impl<'a> CostFunction<Math> for PlatformCost<'a> {
     type Cost = usize;
 
     fn cost<C>(&mut self, enode: &Math, mut costs: C) -> Self::Cost
     where
         C: FnMut(Id) -> Self::Cost,
     {
-        if let Math::Pow([_, i]) = enode {
-            if let Some((n, _reason)) = &self.egraph[*i].data {
-                if !n.denom().is_one() && n.denom().is_odd() {
-                    return usize::MAX;
+        if let Math::Other(op, children) = enode {
+            let op = op.as_str();
+            if op.starts_with("$do-lower.") {
+                return usize::MAX;
+            }
+            if let Some(repr) = op.strip_prefix("$do-lower-constant.") {
+                return self.costs.representations[repr];
+            }
+            if op.starts_with("$do-lower-variable.") {
+                return 0;
+            }
+            if op == "$approx" {
+                return costs(children[1]);
+            }
+            if let Some(operator_cost) = self.costs.operators.get(op) {
+                if let Some(exponent) = self.costs.pow_exponents.get(op) {
+                    if let Some((n, _reason)) = &self.egraph[children[*exponent]].data {
+                        if !n.denom().is_one() && n.denom().is_odd() {
+                            return usize::MAX;
+                        }
+                    }
                 }
+                return match *operator_cost {
+                    OperatorCost::Sum(base) => children
+                        .iter()
+                        .fold(base, |sum, id| sum.saturating_add(costs(*id))),
+                    OperatorCost::If(base) => base
+                        .saturating_add(costs(children[0]))
+                        .saturating_add(costs(children[1]).max(costs(children[2]))),
+                };
             }
         }
 
@@ -52,7 +120,7 @@ impl<'a> CostFunction<Math> for AltCost<'a> {
 
 impl IterationData<Math, ConstantFold> for IterData {
     fn make(runner: &Runner) -> Self {
-        let extractor = Extractor::new(&runner.egraph, AltCost::new(&runner.egraph));
+        let extractor = Extractor::new(&runner.egraph, AstSize);
         let costs = runner
             .roots
             .iter()
