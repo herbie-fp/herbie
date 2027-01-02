@@ -252,7 +252,7 @@
   (define (evaluate pctx score!)
     (define roots (map alt-expr starting-alts))
     (define error-bits (repr-error (block-repr-of (car roots))))
-    (define-values (evaluate-roots compile-site)
+    (define-values (evaluate-roots compile-site register)
       (compile-patches block (append roots (map alt-expr new-alts*))))
     (define cost (alt-block-costs block))
     (define sites
@@ -261,10 +261,9 @@
         (match-define (list start alts originals) group)
         (define site (get-starting-expr (car alts)))
         (define refs (compute-referrers parents site))
-        (define run (compile-site refs))
         (define affected (map alt-expr originals))
-        (define results (map val-idx affected))
-        (define width (length results))
+        (define run (compile-site site refs affected))
+        (define width (length affected))
         (define patches (map alt-expr alts))
         ;; Ignore changes in DAG sharing during screening. Survivors get
         ;; exact costs after reconstruction, before entering the alt table.
@@ -275,7 +274,7 @@
                        ([after (in-list (map cost patches))]
                         [original (in-list originals-costs)])
             (+ (- original before) after)))
-        (define replacements (map val-idx patches))
+        (define replacements (map register patches))
         (define errors (make-vector width))
         (lambda (base-regs i exact)
           (for/fold ([prev #f])
@@ -283,10 +282,9 @@
                      [base (in-range 0 (vector-length costs) width)])
             (define x (vector-ref base-regs replacement))
             (when (or (zero? base) (not (eqv? x prev)))
-              (define regs (run x))
-              (for ([reg (in-list results)]
+              (for ([reg (in-list (run x))]
                     [k (in-naturals)])
-                (vector-set! errors k (error-bits (vector-ref regs reg) exact))))
+                (vector-set! errors k (error-bits (vector-ref base-regs reg) exact))))
             (for ([err (in-vector errors)]
                   [j (in-naturals base)])
               (score! i (+ start j) (vector-ref costs j) err))
