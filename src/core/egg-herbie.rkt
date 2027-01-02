@@ -810,17 +810,16 @@
                  (define idx (u32vector-ref indices id))
                  (match (and (positive? idx) (egraph_get_node graph id (sub1 idx)))
                    [#f #f]
-                   [(? number? n) (block-push! block (literal n (representation-name repr)))]
+                   [(? number? n) (block-add! block (literal n (representation-name repr)))]
                    [(? symbol? op)
-                    (block-push! block
-                                 (if (string-prefix? (symbol->string op) "$var")
-                                     (egg-var->var op ctx)
-                                     (list op)))]
+                    (block-add! block
+                                (if (string-prefix? (symbol->string op) "$var")
+                                    (egg-var->var op ctx)
+                                    (list op)))]
                    [(cons (? typed-leaf-op?) children) (add-node (u32vector-ref children 0) repr)]
                    [(cons op children)
                     (define args (u32vector->list children))
-                    (define children* (map add-node args (impl-info op 'itype)))
-                    (block-push! block (cons op (map val-idx children*)))]))))
+                    (block-add! block (cons op (map add-node args (impl-info op 'itype))))]))))
   add-node)
 
 (define (extraction-roots runner reprs)
@@ -865,7 +864,7 @@
     (define (variation node)
       (match node
         [(list (? typed-leaf-op?) val) val]
-        [(cons op args) (and (andmap values args) (block-push! block (cons op (map val-idx args))))]))
+        [(cons _ args) (and (andmap values args) (block-add! block node))]))
     (remove-duplicates (filter-map variation (map children nodes)) #:key val-idx)))
 
 (define (deduplicate-exprs exprs ctxs)
