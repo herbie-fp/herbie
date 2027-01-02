@@ -69,18 +69,12 @@
         [`(,op ,args ...) `(,op ,@(map loop args))])))
   `(FPCore ,(context-vars ctx) ,expr*))
 
-(define (cached-program->json-string fpcore-cache key prog ctx)
+(define (program->json-string prog ctx fpcore-cache)
   (hash-ref! fpcore-cache
-             key
+             prog
              (lambda ()
                (define fpcore (program->fpcore prog ctx))
                (fpcore->string fpcore))))
-
-(define (program->json-string prog ctx fpcore-cache)
-  (cached-program->json-string fpcore-cache prog prog ctx))
-
-(define (proof->json-string expr ctx fpcore-cache)
-  (cached-program->json-string fpcore-cache expr expr ctx))
 
 (define (mixed->json-string expr ctx fpcore-cache)
   (hash-ref! fpcore-cache
@@ -94,20 +88,7 @@
         (let loop ([altn altn])
           (when (impl-prog? (alt-expr altn))
             (sow (alt-expr altn)))
-
-          (match altn
-            [(alt prog 'start (list)) (void)]
-            [(alt prog 'add-preprocessing `(,prev)) (loop prev)]
-            [(alt prog `(evaluate ,start-expr) `(,prev)) (loop prev)]
-            [(alt _ `(regimes ,splitpoints) prevs) (for-each loop prevs)]
-            [(alt prog `(taylor ,start-expr ,pt ,var ,order) `(,prev)) (loop prev)]
-            [(alt prog `(rr ,start-expr ,end-expr ,input ,proof) `(,prev))
-             (loop prev)
-             (when proof
-               (for ([step proof])
-                 (define-values (dir rule expr) (splice-proof-step step))
-                 (when (impl-prog? expr)
-                   (sow expr))))]))))
+          (for-each loop (alt-prevs altn)))))
 
 (define (and-fn a b)
   (and a b))
@@ -175,7 +156,7 @@
 
     ["rr"
      (define-values (prev proof) (apply values (map (curry hash-ref json) '(prev proof))))
-     (define proof-html (render-proof proof repr cache))
+     (define proof-html (render-proof proof cache))
      `(,@(render-history prev repr cache)
        ,@(if proof-html
              `((li ,proof-html))
@@ -191,24 +172,20 @@
                                   ([err (in-flvector errs)] [use? (in-vector mask)] #:when use?)
                                   err))))
 
-(define (render-proof proof-json repr [cache (make-hash)])
+(define (render-proof proof-json cache)
   (cond
     [(eq? proof-json (json-null)) #f]
     [else
      (define steps
        (for/list ([step (in-list proof-json)]
                   #:unless (equal? (hash-ref step 'direction) "goal"))
-         (define-values (direction err rule prog-str)
-           (apply values (map (curry hash-ref step) '(direction error rule program))))
+         (define-values (direction rule prog-str)
+           (apply values (map (curry hash-ref step) '(direction rule program))))
          (define dir
            (match direction
              ["rtl" "right to left"]
              ["ltr" "left to right"]))
-         `(li (p (code ([title ,dir]) ,rule)
-                 (span ((class "error"))
-                       ,(if (number? err)
-                            (format-accuracy err repr #:unit "%")
-                            err)))
+         `(li (p (code ([title ,dir]) ,rule))
               (div ((class "math")) "\\[\\leadsto " ,(history-program->tex prog-str cache) "\\]"))))
      (if (null? steps)
          #f
@@ -274,7 +251,7 @@
             (type . "rr")
             (prev . ,(render-json prev pcontext ctx errcache mask fpcore-cache))
             (proof . ,(if proof
-                          (render-proof-json proof pcontext ctx errcache mask fpcore-cache)
+                          (render-proof-json proof ctx fpcore-cache)
                           (json-null)))
             (error . ,err))]
 
@@ -284,18 +261,12 @@
             (prev . ,(render-json prev pcontext ctx errcache mask fpcore-cache))
             (error . ,err))]))
 
-(define (render-proof-json proof pcontext ctx errcache mask fpcore-cache)
-  (for/list ([step proof])
+(define (render-proof-json proof ctx fpcore-cache)
+  (for/list ([step (in-list proof)])
     (define-values (dir rule expr) (splice-proof-step step))
-    (define-values (err fpcore)
-      (cond
-        [(impl-prog? expr) (values (errors-score-masked (hash-ref errcache expr) mask) expr)]
-        [else (values "N/A" expr)]))
-
-    `#hash((error . ,err)
-           (program . ,(if (impl-prog? expr)
-                           (proof->json-string fpcore ctx fpcore-cache)
-                           (mixed->json-string fpcore ctx fpcore-cache)))
+    `#hash((program . ,(if (impl-prog? expr)
+                           (program->json-string expr ctx fpcore-cache)
+                           (mixed->json-string expr ctx fpcore-cache)))
            (direction . ,(match dir
                            ['Rewrite<= "rtl"]
                            ['Rewrite=> "ltr"]

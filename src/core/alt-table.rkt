@@ -15,6 +15,7 @@
                        (atab-active-alts (alt-table? . -> . (listof alt?)))
                        (atab-all-alts (alt-table? . -> . (listof alt?)))
                        (atab-not-done-alts (alt-table? . -> . (listof alt?)))
+                       (atab-filter-patches (alt-table? procedure? . -> . procedure?))
                        (atab-eval-altns (alt-table? block? (listof alt?) . -> . (values any/c any/c)))
                        (atab-add-altns (alt-table? (listof alt?) any/c any/c . -> . alt-table?))
                        (atab-set-picked (alt-table? (listof alt?) . -> . alt-table?))
@@ -190,6 +191,21 @@
                [alt->done? (hash-remove* alt->done? altns)]
                [alt->cost (hash-remove* alt->cost altns)]))
 
+;; Stream one point at a time, retaining all frontier ties for set cover.
+(define (atab-filter-patches atab evaluate)
+  (define curves (vector-copy (alt-table-point-idx->alts atab)))
+  (define (score! i patch cost err)
+    (vector-set! curves i (pareto-add (vector-ref curves i) patch cost err)))
+  (evaluate (alt-table-pcontext atab) score!)
+  ;; Only membership survives screening. Exact costs after reconstruction can
+  ;; put a survivor on a point's frontier even if we discarded its error there.
+  (define live
+    (for*/hasheq ([curve (in-vector curves)]
+                  [pt (in-list curve)]
+                  [key (in-list (pareto-point-data pt))])
+      (values key #t)))
+  (lambda (key) (hash-has-key? live key)))
+
 (define (atab-eval-altns atab block altns)
   (define vs (map alt-expr altns))
   (define errss (block-errors block vs (alt-table-pcontext atab)))
@@ -233,9 +249,8 @@
                    ([pcurve (in-vector point-idx->alts)]
                     [err (in-flvector errs)])
          (cond
-           [(<= err max-valid-bits) ; Only include points if they are valid
-            (define ppt (pareto-point cost err (list altn)))
-            (pareto-union (list ppt) pcurve #:combine append)]
+           ; Only include points if they are valid
+           [(<= err max-valid-bits) (pareto-add pcurve altn cost err)]
            [else pcurve])))
 
      (alt-table point-idx->alts*

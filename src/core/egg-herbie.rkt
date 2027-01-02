@@ -349,9 +349,9 @@
                     [(impl-exists? op) (impl-info op 'itype)]
                     [(operator-exists? op) (spec-arg-types op (length args))])))])))
 
-;; Parses a string from egg into a single S-expr.
+;; Proofs relate specs, so a bare number is an exact constant.
 (define (egg-expr->expr egg-expr ctx)
-  (egg-parsed->expr (flatten-let egg-expr) ctx (context-repr ctx)))
+  (egg-parsed->expr (flatten-let egg-expr) ctx 'real))
 
 (module+ test
   (require "../syntax/float.rkt"
