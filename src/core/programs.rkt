@@ -89,22 +89,9 @@
 ;; Replace all occurrences of `from` with `to` in expression `expr`, returning a new val
 ;; Only recurses into impl parts, not specs
 (define (block-replace-subexpr block expr from to [can-refer #f])
-  (define cache (make-hasheq))
-  (define from-idx (val-idx from))
-  (define (loop idx)
-    (cond
-      [(< idx from-idx) idx]
-      [(= idx from-idx) (val-idx to)]
-      [(and can-refer (not (hash-has-key? can-refer idx))) idx]
-      [else
-       (hash-ref! cache
-                  idx
-                  (lambda ()
-                    ;; Work directly on indices. Hash-consing returns the original
-                    ;; index when no implementation child changed.
-                    (define node (unsafe-block-ref block idx))
-                    (unsafe-block-push! block (expr-recurse node loop))))]))
-  (val block (loop (val-idx expr))))
+  (define (rebuild v recurse)
+    (block-push! block (expr-recurse (val-def v) (compose val-idx recurse))))
+  ((block-recurse-path from can-refer to values rebuild) expr))
 
 (module+ test
   (require rackunit)

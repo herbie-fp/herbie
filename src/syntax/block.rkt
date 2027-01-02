@@ -22,6 +22,7 @@
          block-reachable ; Block -> List<Val> -> List<Val>
          block-exprs
          block-recurse
+         block-recurse-path
          block->jsexpr
          jsexpr->block-exprs
 
@@ -121,6 +122,20 @@
          (dvector-set! out idx res)
          (dvector-set! visited idx #t)
          res]))))
+
+;; Like block-recurse, but follow only paths from the queried roots to site.
+;; refs marks the site's ancestors. Without it, indices still let us skip
+;; nodes older than site. Share the cache across roots, not replacements.
+(define (block-recurse-path site refs replacement unchanged f)
+  (define cache (make-hasheq))
+  (define target (val-idx site))
+  (define (visit v)
+    (define i (val-idx v))
+    (cond
+      [(= i target) replacement]
+      [(or (< i target) (and refs (not (hash-has-key? refs i)))) (unchanged v)]
+      [else (hash-ref! cache i (lambda () (f v visit)))]))
+  visit)
 
 (define (assert-block-v! block v)
   (unless (equal? block (val-block v))
