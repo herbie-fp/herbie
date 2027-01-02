@@ -19,6 +19,7 @@
          "../syntax/syntax.rkt"
          "../syntax/types.rkt"
          "../syntax/block.rkt"
+         "programs.rkt"
          "rules.rkt")
 
 (provide (struct-out egg-runner)
@@ -1222,15 +1223,15 @@
   (define root-ids (egg-runner-new-roots runner))
   (= (list-ref root-ids idx1) (list-ref root-ids idx2)))
 
-(define (egraph-prove runner start-v end-v repr)
+(define (egraph-prove runner start-v end-v)
   ;; A proof can rewrite a scalar inside an array. Type its literals at
   ;; the rewrite site, before lifting the proof into the full program.
-  (define ctx (struct-copy context (egg-runner-ctx runner) [repr repr]))
+  (define ctx (struct-copy context (egg-runner-ctx runner) [repr (block-repr-of end-v)]))
   (define egg-graph (egg-runner-egg-graph runner))
   (define block (egg-runner-block runner))
   (define exprs (block-exprs block))
-  (define start (exprs start-v))
-  (define end (exprs end-v))
+  (match-define (list start end)
+    (map exprs (block-to-spec! (val-block start-v) block (list start-v end-v))))
 
   (unless (egraph-expr-equal? egg-graph start end ctx)
     (error 'egraph-prove "cannot prove ~a is equal to ~a; not equal" start end))

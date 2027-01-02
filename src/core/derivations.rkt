@@ -2,7 +2,6 @@
 
 (require "../core/alternative.rkt"
          "../syntax/block.rkt"
-         "../syntax/platform.rkt"
          "programs.rkt"
          "egg-herbie.rkt"
          "../config.rkt"
@@ -33,11 +32,7 @@
     [(alt expr (list 'rr start-v end-v (? egg-runner? runner) #f) `(,prev))
      (define block (val-block expr))
      (define spec-block (egg-runner-block runner))
-     (define-values (proof-start proof-end)
-       (apply values (block-to-spec! block spec-block (list start-v end-v))))
-     (define proof
-       (and (not (flag-set? 'generate 'egglog))
-            (egraph-prove runner proof-start proof-end (block-repr-of end-v))))
+     (define proof (and (not (flag-set? 'generate 'egglog)) (egraph-prove runner start-v end-v)))
      (define proof* (canonicalize-proof block spec-block (alt-expr altn) proof end-v))
      (alt expr `(rr ,start-v ,end-v ,runner ,proof*) (list prev))]
 
