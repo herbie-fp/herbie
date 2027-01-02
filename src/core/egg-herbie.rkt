@@ -801,15 +801,13 @@
 (define (extract-best runner block)
   (define ctx (egg-runner-ctx runner))
   (define graph (egg-runner-egg-graph runner))
-  (define indices
-    (delay
-      (egraph_best_nodes graph)))
+  (define indices (egraph_best_nodes graph))
   (define vals (make-hash))
   (define (add-node id type)
     (hash-ref! vals
                (cons id type)
                (lambda ()
-                 (define idx (u32vector-ref (force indices) id))
+                 (define idx (u32vector-ref indices id))
                  (match (and (positive? idx) (egraph_get_node graph id (sub1 idx)))
                    [#f #f]
                    [(? number? n)
