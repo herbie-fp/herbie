@@ -37,7 +37,7 @@
          repr-exists?
          get-representation
          representation->token
-         token->repr-name
+         token->representation
          impl-exists?
          impl-info
          (struct-out if-cost)
@@ -190,6 +190,9 @@
 
 (define (representation->token repr)
   (repr-name->token (representation-name repr)))
+
+(define (token->representation tok)
+  (get-representation (token->repr-name tok)))
 
 (define (array-impl-name repr)
   (string->symbol (representation->token repr)))

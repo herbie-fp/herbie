@@ -606,7 +606,7 @@
   (string-prefix? (symbol->string id) "Num_"))
 
 (define (egglog-num-repr-name id)
-  (token->repr-name (substring (symbol->string id) 4)))
+  (representation-name (token->representation (substring (symbol->string id) 4))))
 
 (define (egglog-var? id)
   (string-prefix? (symbol->string id) "Var_"))
