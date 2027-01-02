@@ -9,8 +9,6 @@
          egraph_destroy
          egraph_add_root
          egraph_add_node
-         egraph_seed_do_lower
-         egraph_add_node_to_eclass
          egraph_add_node_to_eclass_with_reason
          egraph_run
          egraph_copy
@@ -19,7 +17,6 @@
          egraph_get_eclasses
          egraph_get_eclass
          egraph_get_cost
-         egraph_set_extraction_costs
          egraph_extract_best_batch
          egraph_is_unsound_detected
          egraph_get_proof
@@ -171,26 +168,6 @@
                       ->
                       _uint))
 
-(define-eggmath egraph_seed_do_lower
-                (_fun [p : _egraph-pointer]
-                      [f : _rust/string]
-                      [ids : _u32vector]
-                      [_uint = (u32vector-length ids)]
-                      [out : _u32vector = (make-u32vector (u32vector-length ids))]
-                      ->
-                      _void
-                      ->
-                      out))
-
-(define-eggmath egraph_add_node_to_eclass
-                (_fun [p : _egraph-pointer]
-                      [class-id : _uint]
-                      [f : _rust/string]
-                      [ids : _u32vector]
-                      [_uint = (u32vector-length ids)]
-                      ->
-                      _void))
-
 (define-eggmath egraph_add_node_to_eclass_with_reason
                 (_fun [p : _egraph-pointer]
                       [class-id : _uint]
@@ -293,12 +270,10 @@
                       ->
                       _uint))
 
-(define-eggmath egraph_set_extraction_costs
+(define-eggmath egraph_extract_best_batch
                 (_fun _egraph-pointer
-                      _rust/string ;; serialized platform costs
+                      _rust/string
+                      [ids : _u32vector]
+                      [_uint = (u32vector-length ids)]
                       ->
-                      _void))
-
-(define-eggmath
- egraph_extract_best_batch
- (_fun [p : _egraph-pointer] [ids : _u32vector] [_uint = (u32vector-length ids)] -> _rust/datum))
+                      _rust/datum))

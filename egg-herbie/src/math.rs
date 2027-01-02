@@ -20,19 +20,12 @@ pub struct IterData {
     pub costs: Vec<(Id, usize)>,
 }
 
-#[derive(Clone, Copy)]
-enum Aggregation {
-    Sum,
-    If,
+enum OperatorCost {
+    Sum(usize),
+    If(usize),
 }
 
-#[derive(Clone, Copy)]
-struct OperatorCost {
-    base: usize,
-    aggregation: Aggregation,
-}
-
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct ExtractionCosts {
     operators: HashMap<String, OperatorCost>,
     representations: HashMap<String, usize>,
@@ -50,23 +43,14 @@ impl ExtractionCosts {
                         .representations
                         .insert((*repr).to_string(), cost.parse().unwrap());
                 }
-                ["impl", op, "sum", cost] => {
-                    costs.operators.insert(
-                        (*op).to_string(),
-                        OperatorCost {
-                            base: cost.parse().unwrap(),
-                            aggregation: Aggregation::Sum,
-                        },
-                    );
-                }
-                ["impl", op, "if", base] => {
-                    costs.operators.insert(
-                        (*op).to_string(),
-                        OperatorCost {
-                            base: base.parse().unwrap(),
-                            aggregation: Aggregation::If,
-                        },
-                    );
+                ["impl", op, aggregation, base] => {
+                    let base = base.parse().unwrap();
+                    let cost = match *aggregation {
+                        "sum" => OperatorCost::Sum(base),
+                        "if" => OperatorCost::If(base),
+                        _ => unreachable!("invalid aggregation"),
+                    };
+                    costs.operators.insert((*op).to_string(), cost);
                 }
                 ["pow", op, exponent] => {
                     costs
@@ -80,8 +64,6 @@ impl ExtractionCosts {
     }
 }
 
-// Parsed costs are cloned with Context; this short-lived view also borrows the current graph
-// to inspect constant-folded exponents during extraction.
 pub struct PlatformCost<'a> {
     egraph: &'a EGraph,
     costs: &'a ExtractionCosts,
@@ -122,19 +104,13 @@ impl<'a> CostFunction<Math> for PlatformCost<'a> {
                         }
                     }
                 }
-                return match operator_cost.aggregation {
-                    Aggregation::Sum => children
+                return match *operator_cost {
+                    OperatorCost::Sum(base) => children
                         .iter()
-                        .fold(operator_cost.base, |sum, id| sum.saturating_add(costs(*id))),
-                    Aggregation::If => {
-                        let mut child_costs = children.iter().map(|id| costs(*id));
-                        operator_cost
-                            .base
-                            .saturating_add(child_costs.next().unwrap())
-                            .saturating_add(
-                                child_costs.next().unwrap().max(child_costs.next().unwrap()),
-                            )
-                    }
+                        .fold(base, |sum, id| sum.saturating_add(costs(*id))),
+                    OperatorCost::If(base) => base
+                        .saturating_add(costs(children[0]))
+                        .saturating_add(costs(children[1]).max(costs(children[2]))),
                 };
             }
         }

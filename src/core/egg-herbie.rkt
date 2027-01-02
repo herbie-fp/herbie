@@ -147,103 +147,66 @@
          [(impl-exists? f) (list (impl-info f 'otype))]
          [(operator-exists? f) (type-reprs (operator-info f 'otype))]
          [else '()])]))
-  (define (variable-enode? enode)
-    (and (symbol? enode) (string-prefix? (symbol->string enode) "$var")))
-  (define repr->ids (make-hash))
-  (define repr->leaf-classes (make-hash))
-  (define repr->marker-ids (make-hash))
-  (define root-reprs-by-id (make-hash))
-  ;; A cast's spec can be a narrower input variable than its requested output.
+
+  ;; Specs erase casts, so several roots can request different precisions
+  ;; for the same class. Keep the markers only for those root classes.
+  (define roots (map (curry egraph_find ptr) root-ids))
+  (define requested (make-hasheqv))
   (when root-reprs
-    (for ([root-id (in-list root-ids)]
+    (for ([id (in-list roots)]
           [repr (in-list root-reprs)])
-      (hash-update! root-reprs-by-id
-                    (egraph_find ptr root-id)
-                    (lambda (reprs) (cons repr reprs))
-                    '())))
-  (define eclasses
-    (for/list ([id (in-u32vector (egraph_get_eclasses ptr))])
-      (cons id (egraph-get-eclass ptr id))))
-  (for ([eclass (in-list eclasses)])
-    (define id (car eclass))
-    (define enodes (cdr eclass))
-    (define variable-reprs
-      (for/list ([enode (in-vector enodes)]
-                 #:when (variable-enode? enode))
-        (context-lookup ctx (egg-var->var enode ctx))))
-    (define inferred-reprs
-      (remove-duplicates (append (append-map enode-reprs (vector->list enodes))
-                                 (hash-ref root-reprs-by-id id '()))))
-    (define reprs-for-id
-      (cond
-        [(pair? variable-reprs)
-         (remove-duplicates
-          (append (if (ormap (lambda (repr) (equal? (representation-type repr) 'real)) variable-reprs)
-                      real-reprs
-                      variable-reprs)
-                  (hash-ref root-reprs-by-id id '())))]
-        [(ormap (lambda (repr) (equal? (representation-type repr) 'real)) inferred-reprs)
-         (remove-duplicates (append real-reprs inferred-reprs))]
-        [else inferred-reprs]))
-    (define leaf-reprs
-      (remove-duplicates (if (pair? variable-reprs)
-                             variable-reprs
-                             (append real-reprs (hash-ref root-reprs-by-id id '())))))
-    (for ([repr (in-list reprs-for-id)])
-      (hash-update! repr->ids repr (lambda (ids) (cons id ids)) '()))
-    (for ([leaf (in-vector enodes)]
-          #:when (or (number? leaf) (variable-enode? leaf)))
-      (for ([repr (in-list leaf-reprs)])
-        (hash-update! repr->leaf-classes
-                      repr
-                      (lambda (leaf-classes) (cons (cons leaf id) leaf-classes))
-                      '()))))
+      (hash-update! requested id (lambda (rs) (cons repr rs)) '())))
+  (define lower-roots (make-hasheqv))
+  (for ([id (in-list roots)])
+    (hash-set! lower-roots id (make-hash)))
 
-  (define root-lower-ids
-    (for/list ([_ (in-list root-ids)])
-      (make-hash)))
-  (define root-id->lower-ids (make-hash))
-  (for ([root-id (in-list root-ids)]
-        [lower-ids (in-list root-lower-ids)])
-    (hash-update! root-id->lower-ids
-                  (egraph_find ptr root-id)
-                  (lambda (lower-idss) (cons lower-ids lower-idss))
-                  '()))
-  (for ([(repr ids) (in-hash repr->ids)])
-    (define marker-ids
-      (egraph_seed_do_lower ptr (symbol->string (do-lower-op repr)) (list->u32vector ids)))
-    (define marker-ids-by-id (make-hash))
-    (hash-set! repr->marker-ids repr marker-ids-by-id)
-    (for ([id (in-list ids)]
-          [marker-id (in-u32vector marker-ids)])
-      (hash-set! marker-ids-by-id id marker-id)
-      (define root-lower-id (hash-ref root-id->lower-ids id #f))
-      (when root-lower-id
-        (for ([lower-ids (in-list root-lower-id)])
-          (hash-set! lower-ids repr marker-id)))))
+  (define classes (make-hash))
+  (for ([id (in-u32vector (egraph_get_eclasses ptr))])
+    (define nodes (vector->list (egraph-get-eclass ptr id)))
+    (define variables (filter symbol? nodes))
+    (define leaves (filter (disjoin symbol? number?) nodes))
+    (define outputs (hash-ref requested id '()))
+    (define inferred (append-map enode-reprs (if (null? variables) nodes variables)))
+    (define types (append inferred outputs))
+    ;; A real class may need a cast to any real precision. A variable itself
+    ;; is only available at its declared precision, unlike a numeric literal.
+    (define markers
+      (if (ormap (lambda (r) (eq? (representation-type r) 'real)) types)
+          (append real-reprs types)
+          types))
+    (for ([repr (in-list (remove-duplicates markers))])
+      (define supported
+        (if (or (null? variables) (member repr inferred))
+            leaves
+            '()))
+      (hash-update! classes repr (lambda (xs) (cons (cons id supported) xs)) '())))
 
-  ;; Only seed concrete leaves in representations they actually support.
-  (for ([(repr leaf-classes) (in-hash repr->leaf-classes)])
-    (for ([leaf-class (in-list (remove-duplicates leaf-classes))])
-      (define leaf (car leaf-class))
-      (define id (cdr leaf-class))
-      (define marker-id (hash-ref (hash-ref repr->marker-ids repr) id))
-      (define typed-op
-        (if (number? leaf)
-            (typed-constant-op repr)
-            (typed-variable-op repr)))
-      (define rule-name
-        (format "lower-~a-~a-~a"
-                (if (number? leaf) 'constant 'variable)
-                (representation->token repr)
-                leaf))
-      (egraph_add_node_to_eclass_with_reason ptr
-                                             marker-id
-                                             (~s typed-op)
-                                             (list->u32vector (list id))
-                                             rule-name)))
-
-  root-lower-ids)
+  ;; Egg breaks ties by insertion order. Seed markers by representation in
+  ;; descending class order before adding any concrete leaves.
+  (define pending '())
+  (for ([(repr entries) (in-hash classes)])
+    (define op (symbol->string (do-lower-op repr)))
+    (for ([entry (in-list entries)])
+      (define id (car entry))
+      (define children (list->u32vector (list id)))
+      (define marker (egraph_add_node ptr op children))
+      (when (hash-has-key? lower-roots id)
+        (hash-set! (hash-ref lower-roots id) repr marker))
+      (for ([leaf (in-list (reverse (cdr entry)))])
+        (set! pending (cons (list repr leaf marker children) pending)))))
+  (for ([entry (in-list (reverse pending))])
+    (match-define (list repr leaf marker children) entry)
+    (define op
+      (if (number? leaf)
+          (typed-constant-op repr)
+          (typed-variable-op repr)))
+    (define reason
+      (format "lower-~a-~a-~a"
+              (if (number? leaf) 'constant 'variable)
+              (representation->token repr)
+              leaf))
+    (egraph_add_node_to_eclass_with_reason ptr marker (~s op) children reason))
+  (map (curry hash-ref lower-roots) roots))
 
 ;; runs rules on an egraph (optional iteration limit)
 (define (egraph-run ptr ffi-rules node-limit iter-limit scheduler)
@@ -604,7 +567,6 @@
 (define (egraph-run-schedule block vs schedule ctx root-reprs)
   ; allocate the e-graph
   (define egg-graph (egraph_create))
-  (egraph_set_extraction_costs egg-graph (platform-extraction-cost-table))
 
   ; insert expressions into the e-graph
   (define root-ids (egraph-add-exprs egg-graph block vs ctx))
@@ -727,18 +689,20 @@
     (check-equal? (val-def (first (first vals))) 'x))
 
   (test-case "do-lower preserves mixed-precision root representations"
-    (dynamic-wind
-     (lambda () (activate-platform! "herbie20"))
-     (lambda ()
-       (define ctx (context '(x) <binary64> (list <binary32>)))
-       (define impl-block (block-empty ctx))
-       (define impl-v (block-add! impl-block '(binary32->binary64 x)))
-       (define spec-block (block-empty ctx))
-       (define spec-vs (block-to-spec! impl-block spec-block (list impl-v)))
-       (define runner (make-egraph spec-block spec-vs '(lower) ctx #:root-reprs (list <binary64>)))
-       (define vals (egraph-best runner impl-block (list <binary64>)))
-       (check-equal? (map (block-exprs impl-block) (first vals)) '((binary32->binary64 x))))
-     (lambda () (activate-platform! "c")))))
+    (dynamic-wind (lambda () (activate-platform! "herbie20"))
+                  (lambda ()
+                    (define ctx (context '(x) <binary64> (list <binary32>)))
+                    (define impl-block (block-empty ctx))
+                    (define impl-v (block-add! impl-block '(binary32->binary64 x)))
+                    (define spec-block (block-empty ctx))
+                    (define spec-vs
+                      (block-to-spec! impl-block spec-block (list impl-v (block-add! impl-block 'x))))
+                    (define reprs (list <binary64> <binary32>))
+                    (define runner (make-egraph spec-block spec-vs '(lower) ctx #:root-reprs reprs))
+                    (define vals (egraph-best runner impl-block reprs))
+                    (check-equal? (map (block-exprs impl-block) (map first vals))
+                                  '((binary32->binary64 x) x)))
+                  (lambda () (activate-platform! "c")))))
 
 (module+ test
   (test-case "do-lower converts mixed-precision arguments"
@@ -800,8 +764,6 @@
     (error 'egraph-prove "proof extraction failed between`~a` and `~a`" start end))
   proof)
 
-(define max-extraction-cost (sub1 (expt 2 64)))
-
 (define/reset *platform-extraction-cost-cache* (make-hasheq))
 
 (define (platform-extraction-cost-table)
@@ -840,189 +802,104 @@
            [_ #f])))
      (string-join (append repr-costs impl-costs (filter values pow-exponents)) "\n"))))
 
-(define (egg-leaf->block block leaf ctx type)
-  (block-push!
-   block
-   (cond
-     [(number? leaf)
-      (if (representation? type)
-          (literal leaf (representation-name type))
-          leaf)]
-     [(and (symbol? leaf) (string-prefix? (symbol->string leaf) "$var")) (egg-var->var leaf ctx)]
-     [else (list leaf)])))
-
-(define (egg-batch-nodes->block nodes results block ctx repr)
-  (define vals (make-vector (length nodes) #f))
-
+;; Extract all requested classes into one DAG. A shared spec node (e.g. a
+;; number) can still need distinct block values at different precisions.
+(define (extract-best runner block ids)
+  (define ctx (egg-runner-ctx runner))
+  (match-define (list roots nodes)
+    (if (null? ids)
+        '(() #())
+        (egraph_extract_best_batch (egg-runner-egg-graph runner)
+                                   (platform-extraction-cost-table)
+                                   (list->u32vector ids))))
+  (define indices (make-immutable-hasheqv (map cons ids roots)))
+  (define vals (make-hash))
   (define (add-node idx type)
-    (define vals-by-type
-      (or (vector-ref vals idx)
-          (let ([new-vals (make-hash)])
-            (vector-set! vals idx new-vals)
-            new-vals)))
-    (hash-ref! vals-by-type
-               type
+    (hash-ref! vals
+               (cons idx type)
                (lambda ()
-                 (match (list-ref nodes idx)
+                 (match (vector-ref nodes idx)
                    [(? number? n)
                     (block-push! block
                                  (if (representation? type)
                                      (literal n (representation-name type))
                                      n))]
-                   [(? symbol? op) (egg-leaf->block block op ctx type)]
+                   [(? symbol? op)
+                    (block-push! block
+                                 (if (string-prefix? (symbol->string op) "$var")
+                                     (egg-var->var op ctx)
+                                     (list op)))]
                    [(list (? typed-leaf-op?) child) (add-node child type)]
                    [(list '$approx spec impl)
-                    (block-push! block
-                                 (approx (val-idx (add-node spec
-                                                            (if (representation? type)
-                                                                (representation-type type)
-                                                                type)))
-                                         (val-idx (add-node impl type))))]
-                   [(list impl args ...)
-                    (define arg-types
+                    (define spec-type
                       (if (representation? type)
-                          (impl-info impl 'itype)
-                          (spec-arg-types impl (length args))))
-                    (define arg-idxs
-                      (for/list ([arg (in-list args)]
-                                 [arg-type (in-list arg-types)])
-                        (val-idx (add-node arg arg-type))))
-                    (block-push! block (cons impl arg-idxs))]))))
+                          (representation-type type)
+                          type))
+                    (block-push! block
+                                 (approx (val-idx (add-node spec spec-type))
+                                         (val-idx (add-node impl type))))]
+                   [(cons op args)
+                    (define types
+                      (if (representation? type)
+                          (impl-info op 'itype)
+                          (spec-arg-types op (length args))))
+                    (block-push! block (cons op (map val-idx (map add-node args types))))]))))
+  (lambda (id repr)
+    (define idx (hash-ref indices id))
+    (and idx (add-node idx repr))))
 
-  (for/list ([result (in-list results)])
-    (match result
-      [(list cost idx)
-       #:when (< cost max-extraction-cost)
-       (add-node idx repr)]
-      [_ #f])))
-
-(define (egg-best-expressions runner block ids reprs)
-  (if (empty? ids)
-      '()
-      (let ([out (make-vector (length ids) #f)])
-        (for ([repr (in-list (remove-duplicates reprs))])
-          (define positions
-            (for/list ([id (in-list ids)]
-                       [i (in-naturals)]
-                       [repr* (in-list reprs)]
-                       #:when (equal? repr repr*))
-              i))
-          (define results
-            (egraph_extract_best_batch (egg-runner-egg-graph runner)
-                                       (list->u32vector (map (curry list-ref ids) positions))))
-          (match results
-            [(list batch-results nodes)
-             (define batch-vals
-               (egg-batch-nodes->block nodes batch-results block (egg-runner-ctx runner) repr))
-             (for ([i (in-list positions)]
-                   [val (in-list batch-vals)])
-               (vector-set! out i val))]))
-        (vector->list out))))
-
-(define (egg-best-expression runner block id repr)
-  (first (egg-best-expressions runner block (list id) (list repr))))
-
-(define (lower-enode-requests runner enode repr)
-  (match enode
-    [(cons op ids)
-     (cond
-       [(do-lower-op? op) '()]
-       [(typed-leaf-op? op)
-        (list (cons (egraph_find (egg-runner-egg-graph runner) (u32vector-ref ids 0)) repr))]
-       [else
-        (for/list ([id (in-u32vector ids)]
-                   [arg-repr (in-list (impl-info op 'itype))])
-          (cons (egraph_find (egg-runner-egg-graph runner) id) arg-repr))])]
-    [_ '()]))
-
-(define (lower-enode->block runner block enode repr best-exprs)
-  (define ctx (egg-runner-ctx runner))
-  (define egg-graph (egg-runner-egg-graph runner))
-  (match enode
-    [(? number? n) (egg-leaf->block block n ctx repr)]
-    [(? symbol? op) (egg-leaf->block block op ctx repr)]
-    [(cons op ids)
-     (cond
-       [(do-lower-op? op) #f]
-       [(typed-leaf-op? op)
-        (hash-ref best-exprs (cons (egraph_find egg-graph (u32vector-ref ids 0)) repr) #f)]
-       [else
-        (define arg-vals
-          (for/list ([id (in-u32vector ids)]
-                     [arg-repr (in-list (impl-info op 'itype))])
-            (hash-ref best-exprs (cons (egraph_find egg-graph id) arg-repr) #f)))
-        (and (andmap values arg-vals) (block-push! block (cons op (map val-idx arg-vals))))])]))
-
-(define (egraph-variations-from-lower-root runner block root-lower-ids repr)
-  (define lower-id (hash-ref root-lower-ids repr #f))
-  (if lower-id
-      (let* ([enodes (egraph-get-eclass (egg-runner-egg-graph runner) lower-id)]
-             [requests (remove-duplicates (append* (for/list ([enode (in-vector enodes)])
-                                                     (lower-enode-requests runner enode repr))))]
-             [best-exprs (for/hash ([request (in-list requests)]
-                                    [expr (in-list (egg-best-expressions runner
-                                                                         block
-                                                                         (map car requests)
-                                                                         (map cdr requests)))])
-                           (values request expr))]
-             [vals (remove-duplicates
-                    (for/list ([enode (in-vector enodes)]
-                               #:do [(define val
-                                       (lower-enode->block runner block enode repr best-exprs))]
-                               #:when val)
-                      val)
-                    #:key val-idx)])
-        vals)
-      '()))
+(define (extraction-roots runner reprs)
+  (define graph (egg-runner-egg-graph runner))
+  (define lower-roots (egg-runner-lower-roots runner))
+  (cond
+    [(egraph_is_unsound_detected graph) (map (const #f) reprs)]
+    [lower-roots
+     (for/list ([root (in-list lower-roots)]
+                [repr (in-list reprs)])
+       (hash-ref root repr #f))]
+    [else (egg-runner-new-roots runner)]))
 
 (define (egraph-best runner block reprs)
-  (define egg-graph (egg-runner-egg-graph runner))
-
-  ; Return empty results if unsound
-  (cond
-    [(egraph_is_unsound_detected egg-graph) (map (const empty) (egg-runner-new-roots runner))]
-    [else
-     (define lower-roots (egg-runner-lower-roots runner))
-     (if lower-roots
-         (let* ([requests (for/list ([root-lower-ids (in-list lower-roots)]
-                                     [repr (in-list reprs)]
-                                     [i (in-naturals)]
-                                     #:do [(define id (hash-ref root-lower-ids repr #f))]
-                                     #:when id)
-                            (list i id repr))]
-                [vals (egg-best-expressions runner block (map second requests) (map third requests))]
-                [out (make-vector (min (length lower-roots) (length reprs)) '())])
-           (for ([request (in-list requests)]
-                 [val (in-list vals)])
-             (vector-set! out
-                          (first request)
-                          (if val
-                              (list val)
-                              '())))
-           (vector->list out))
-         (for/list ([id (in-list (egg-runner-new-roots runner))]
-                    [repr (in-list reprs)])
-           (match (egg-best-expression runner block id repr)
-             [#f '()]
-             [val (list val)])))]))
+  (define roots (extraction-roots runner reprs))
+  (define best (extract-best runner block (filter values roots)))
+  (for/list ([id (in-list roots)]
+             [repr (in-list reprs)])
+    (define val (and id (best id repr)))
+    (if val
+        (list val)
+        '())))
 
 (define (egraph-variations runner block reprs)
-  (define egg-graph (egg-runner-egg-graph runner))
-
-  ; Return empty results if unsound
   (cond
-    [(egraph_is_unsound_detected egg-graph) (map (const empty) (egg-runner-new-roots runner))]
+    [(not (egg-runner-lower-roots runner)) (egraph-best runner block reprs)]
     [else
-     (define lower-roots (egg-runner-lower-roots runner))
-     (if lower-roots
-         (for/list ([root-lower-ids (in-list lower-roots)]
-                    [repr (in-list reprs)])
-           (egraph-variations-from-lower-root runner block root-lower-ids repr))
-         (for/list ([id (in-list (egg-runner-new-roots runner))]
-                    [repr (in-list reprs)])
-           (match (egg-best-expression runner block id repr)
-             [#f '()]
-             [val (list val)])))]))
+     ;; Keep each possible root operator, but extract its children optimally.
+     (define graph (egg-runner-egg-graph runner))
+     (define choices
+       (for/list ([root (in-list (extraction-roots runner reprs))])
+         (if root
+             (for/list ([node (in-vector (egraph-get-eclass graph root))]
+                        #:unless (do-lower-op? (car node)))
+               (cons (car node) (u32vector->list (cdr node))))
+             '())))
+     (define ids (remove-duplicates (append-map cdr (append* choices))))
+     (define best (extract-best runner block ids))
+     (for/list ([nodes (in-list choices)]
+                [repr (in-list reprs)])
+       ;; Intern all children before their parents to preserve block order.
+       (define (children node)
+         (define op (car node))
+         (define types
+           (if (typed-leaf-op? op)
+               (list repr)
+               (impl-info op 'itype)))
+         (cons op (map best (cdr node) types)))
+       (define (variation node)
+         (match node
+           [(list (? typed-leaf-op?) val) val]
+           [(cons op args)
+            (and (andmap values args) (block-push! block (cons op (map val-idx args))))]))
+       (remove-duplicates (filter-map variation (map children nodes)) #:key val-idx))]))
 
 (define (deduplicate-exprs exprs ctxs)
   (define ctx (contexts-union ctxs))

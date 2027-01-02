@@ -17,8 +17,6 @@ use std::{slice, sync::atomic::Ordering};
 pub struct Context {
     runner: Runner,
     rules: Vec<Rewrite>,
-    best: Option<HashMap<u32, (usize, Math)>>,
-    extraction_costs: ExtractionCosts,
 }
 
 // I had to add $(rustc --print sysroot)/lib to LD_LIBRARY_PATH to get linking to work after installing rust with rustup
@@ -27,16 +25,7 @@ pub unsafe extern "C" fn egraph_create() -> *mut Context {
     Box::into_raw(Box::new(Context {
         runner: Runner::new(Default::default()).with_explanations_enabled(),
         rules: vec![],
-        best: None,
-        extraction_costs: ExtractionCosts::default(),
     }))
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn egraph_set_extraction_costs(ptr: *mut Context, costs: *const c_char) {
-    let mut context = ManuallyDrop::new(Box::from_raw(ptr));
-    context.extraction_costs = ExtractionCosts::parse(CStr::from_ptr(costs).to_str().unwrap());
-    context.best = None;
 }
 
 #[no_mangle]
@@ -92,7 +81,6 @@ pub unsafe extern "C" fn egraph_add_node(
     let _ = env_logger::try_init();
     // Safety: `ptr` was box allocated by `egraph_create`
     let mut context = ManuallyDrop::new(Box::from_raw(ptr));
-    context.best = None;
 
     let f = CStr::from_ptr(f).to_str().unwrap();
     let len = num_ids as usize;
@@ -101,53 +89,6 @@ pub unsafe extern "C" fn egraph_add_node(
     let node = Math::from_op(f, ids).unwrap();
     let id = context.runner.egraph.add(node);
     usize::from(id) as u32
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn egraph_seed_do_lower(
-    ptr: *mut Context,
-    f: *const c_char,
-    ids_ptr: *const u32,
-    num_ids: u32,
-    output_ptr: *mut u32,
-) {
-    let f = CStr::from_ptr(f).to_str().unwrap();
-    let ids = slice::from_raw_parts(ids_ptr, num_ids as usize);
-    let mut context = ManuallyDrop::new(Box::from_raw(ptr));
-    context.best = None;
-    for (i, id) in ids.iter().enumerate() {
-        let spec_id = Id::from(*id as usize);
-        let do_lower_id = context
-            .runner
-            .egraph
-            .add(Math::from_op(f, vec![spec_id]).unwrap());
-        std::ptr::write(
-            output_ptr.offset(i as isize),
-            usize::from(do_lower_id) as u32,
-        );
-    }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn egraph_add_node_to_eclass(
-    ptr: *mut Context,
-    class_id: u32,
-    f: *const c_char,
-    ids_ptr: *const u32,
-    num_ids: u32,
-) {
-    let f = CStr::from_ptr(f).to_str().unwrap();
-    let ids = slice::from_raw_parts(ids_ptr, num_ids as usize)
-        .iter()
-        .map(|id| Id::from(*id as usize))
-        .collect();
-    let mut context = ManuallyDrop::new(Box::from_raw(ptr));
-    context.best = None;
-    let node_id = context.runner.egraph.add(Math::from_op(f, ids).unwrap());
-    context
-        .runner
-        .egraph
-        .union(Id::from(class_id as usize), node_id);
 }
 
 #[no_mangle]
@@ -166,7 +107,6 @@ pub unsafe extern "C" fn egraph_add_node_to_eclass_with_reason(
         .map(|id| Id::from(*id as usize))
         .collect();
     let mut context = ManuallyDrop::new(Box::from_raw(ptr));
-    context.best = None;
     let node_id = context.runner.egraph.add(Math::from_op(f, ids).unwrap());
     context
         .runner
@@ -183,15 +123,12 @@ pub unsafe extern "C" fn egraph_copy(ptr: *mut Context) -> *mut Context {
         .with_egraph(context.runner.egraph.clone());
     runner.roots = context.runner.roots.clone();
     runner.egraph.rebuild();
-    let extraction_costs = context.extraction_costs.clone();
 
     mem::forget(context);
 
     Box::into_raw(Box::new(Context {
         rules: vec![],
         runner,
-        best: None,
-        extraction_costs,
     }))
 }
 
@@ -265,8 +202,6 @@ pub unsafe extern "C" fn egraph_run(
             })
             .run(&context.rules)
     };
-
-    context.best = None;
 
     // Prune all e-nodes with children where its e-class has a leaf node (with no children). Pruning
     // safely improves performance because pruning occurs right before extraction and leaf e-nodes
@@ -445,7 +380,7 @@ pub unsafe extern "C" fn egraph_get_cost(ptr: *mut Context, node_id: u32, iter: 
 
 fn build_best(
     egraph: &EGraph,
-    best: &HashMap<u32, (usize, Math)>,
+    best: &Extractor<PlatformCost, Math, ConstantFold>,
     expr: &mut RecExpr,
     seen: &mut HashMap<Id, Id>,
     id: Id,
@@ -455,7 +390,7 @@ fn build_best(
         return expr_id;
     }
 
-    let mut node = best[&(usize::from(id) as u32)].1.clone();
+    let mut node = best.find_best_node(id).clone();
     node.update_children(|child| build_best(egraph, best, expr, seen, child));
     let expr_id = expr.add(node);
     seen.insert(id, expr_id);
@@ -482,59 +417,25 @@ fn batch_node_string(node: &Math) -> String {
 
 #[no_mangle]
 pub unsafe extern "C" fn egraph_extract_best_batch(
-    ptr: *mut Context,
+    ptr: *const Context,
+    costs: *const c_char,
     ids_ptr: *const u32,
     num_ids: u32,
 ) -> *const c_char {
-    let mut context = ManuallyDrop::new(Box::from_raw(ptr));
-    if context.best.is_none() {
-        let best = {
-            let extractor = Extractor::new(
-                &context.runner.egraph,
-                PlatformCost::new(&context.runner.egraph, &context.extraction_costs),
-            );
-            context
-                .runner
-                .egraph
-                .classes()
-                .map(|eclass| {
-                    let cost = extractor.find_best_cost(eclass.id);
-                    let best = extractor.find_best_node(eclass.id).clone();
-                    (usize::from(eclass.id) as u32, (cost, best))
-                })
-                .collect::<HashMap<_, _>>()
-        };
-        context.best = Some(best);
-    }
-    let ids = slice::from_raw_parts(ids_ptr, num_ids as usize);
+    let egraph = &(*ptr).runner.egraph;
+    let costs = ExtractionCosts::parse(CStr::from_ptr(costs).to_str().unwrap());
+    let best = Extractor::new(egraph, PlatformCost::new(egraph, &costs));
     let mut expr = RecExpr::default();
     let mut seen = HashMap::new();
-    let roots = ids
+    let roots = slice::from_raw_parts(ids_ptr, num_ids as usize)
         .iter()
-        .map(|id| {
-            let id = context.runner.egraph.find(Id::from(*id as usize));
-            let (cost, _) = context.best.as_ref().unwrap()[&(usize::from(id) as u32)].clone();
-            if cost == usize::MAX {
-                None
+        .map(|&id| {
+            let id = Id::from(id as usize);
+            if best.find_best_cost(id) == usize::MAX {
+                "#f".to_string()
             } else {
-                Some((
-                    cost,
-                    build_best(
-                        &context.runner.egraph,
-                        context.best.as_ref().unwrap(),
-                        &mut expr,
-                        &mut seen,
-                        id,
-                    ),
-                ))
+                usize::from(build_best(egraph, &best, &mut expr, &mut seen, id)).to_string()
             }
-        })
-        .collect::<Vec<_>>();
-    let roots = roots
-        .iter()
-        .map(|root| match root {
-            Some((cost, id)) => format!("({} {})", cost, usize::from(*id)),
-            None => "#f".to_string(),
         })
         .collect::<Vec<_>>()
         .join(" ");
@@ -544,7 +445,7 @@ pub unsafe extern "C" fn egraph_extract_best_batch(
         .map(batch_node_string)
         .collect::<Vec<_>>()
         .join(" ");
-    let output = format!("(({}) ({}))", roots, nodes);
+    let output = format!("(({}) #({}))", roots, nodes);
     let output = CString::new(output).unwrap();
     CString::into_raw(output)
 }
