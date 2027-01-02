@@ -796,21 +796,22 @@
            [_ #f])))
      (string-join (append repr-costs impl-costs (filter values pow-exponents)) "\n"))))
 
-;; Extract all requested classes into one DAG. A shared spec node (e.g. a
-;; number) can still need distinct block values at different precisions.
-(define (extract-best runner block ids)
+;; Egg selects one node per class. Only read nodes reachable from requested
+;; roots, sharing block values by class and precision.
+(define (extract-best runner block)
   (define ctx (egg-runner-ctx runner))
-  (match-define (list roots nodes)
-    (if (null? ids)
-        '(() #())
-        (egraph_extract_best_batch (egg-runner-egg-graph runner) (list->u32vector ids))))
-  (define indices (make-immutable-hasheqv (map cons ids roots)))
+  (define graph (egg-runner-egg-graph runner))
+  (define indices
+    (delay
+      (egraph_best_nodes graph)))
   (define vals (make-hash))
-  (define (add-node idx type)
+  (define (add-node id type)
     (hash-ref! vals
-               (cons idx type)
+               (cons id type)
                (lambda ()
-                 (match (vector-ref nodes idx)
+                 (define idx (u32vector-ref (force indices) id))
+                 (match (and (positive? idx) (egraph_get_node graph id (sub1 idx)))
+                   [#f #f]
                    [(? number? n)
                     (block-push! block
                                  (if (representation? type)
@@ -821,8 +822,9 @@
                                  (if (string-prefix? (symbol->string op) "$var")
                                      (egg-var->var op ctx)
                                      (list op)))]
-                   [(list (? typed-leaf-op?) child) (add-node child type)]
-                   [(list '$approx spec impl)
+                   [(cons (? typed-leaf-op?) children) (add-node (u32vector-ref children 0) type)]
+                   [(cons '$approx children)
+                    (match-define (list spec impl) (u32vector->list children))
                     (define spec-type
                       (if (representation? type)
                           (representation-type type)
@@ -830,15 +832,14 @@
                     (block-push! block
                                  (approx (val-idx (add-node spec spec-type))
                                          (val-idx (add-node impl type))))]
-                   [(cons op args)
+                   [(cons op children)
+                    (define args (u32vector->list children))
                     (define types
                       (if (representation? type)
                           (impl-info op 'itype)
                           (spec-arg-types op (length args))))
                     (block-push! block (cons op (map val-idx (map add-node args types))))]))))
-  (lambda (id repr)
-    (define idx (hash-ref indices id))
-    (and idx (add-node idx repr))))
+  add-node)
 
 (define (extraction-roots runner reprs)
   (define graph (egg-runner-egg-graph runner))
@@ -853,7 +854,7 @@
 
 (define (egraph-best runner block reprs)
   (define roots (extraction-roots runner reprs))
-  (define best (extract-best runner block (filter values roots)))
+  (define best (extract-best runner block))
   (for/list ([id (in-list roots)]
              [repr (in-list reprs)])
     (define val (and id (best id repr)))
@@ -874,8 +875,7 @@
                         #:unless (do-lower-op? (car node)))
                (cons (car node) (u32vector->list (cdr node))))
              '())))
-     (define ids (remove-duplicates (append-map cdr (append* choices))))
-     (define best (extract-best runner block ids))
+     (define best (extract-best runner block))
      (for/list ([nodes (in-list choices)]
                 [repr (in-list reprs)])
        ;; Intern all children before their parents to preserve block order.

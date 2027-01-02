@@ -7,7 +7,6 @@ use libc::{c_void, strlen};
 use math::*;
 
 use std::cmp::min;
-use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::mem::{self, ManuallyDrop};
 use std::os::raw::c_char;
@@ -363,73 +362,25 @@ pub unsafe extern "C" fn egraph_get_cost(ptr: *mut Context, node_id: u32, iter: 
     find_cost(&context.runner, node_id, iter) as u32
 }
 
-fn build_best(
-    egraph: &EGraph,
-    best: &Extractor<PlatformCost, Math, ConstantFold>,
-    expr: &mut RecExpr,
-    seen: &mut HashMap<Id, Id>,
-    id: Id,
-) -> Id {
-    let id = egraph.find(id);
-    if let Some(&expr_id) = seen.get(&id) {
-        return expr_id;
-    }
-
-    let mut node = best.find_best_node(id).clone();
-    node.update_children(|child| build_best(egraph, best, expr, seen, child));
-    let expr_id = expr.add(node);
-    seen.insert(id, expr_id);
-    expr_id
-}
-
-fn batch_node_string(node: &Math) -> String {
-    if node.is_leaf() {
-        node.to_string()
-    } else {
-        let op = match node {
-            Math::Other(op, _) => op.to_string(),
-            _ => node.to_string(),
-        };
-        let children = node
-            .children()
-            .iter()
-            .map(|id| usize::from(*id).to_string())
-            .collect::<Vec<_>>()
-            .join(" ");
-        format!("({} {})", op, children)
-    }
+// Class IDs can be sparse after unions. The original node table spans every ID.
+#[no_mangle]
+pub unsafe extern "C" fn egraph_id_limit(ptr: *const Context) -> u32 {
+    (*ptr).runner.egraph.nodes().len() as u32
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn egraph_extract_best_batch(
-    ptr: *const Context,
-    ids_ptr: *const u32,
-    num_ids: u32,
-) -> *const c_char {
+pub unsafe extern "C" fn egraph_best_nodes(ptr: *const Context, indices: *mut u32) {
     let context = &*ptr;
-    let egraph = &context.runner.egraph;
-    let best = Extractor::new(egraph, PlatformCost::new(egraph, &context.costs));
-    let mut expr = RecExpr::default();
-    let mut seen = HashMap::new();
-    let roots = slice::from_raw_parts(ids_ptr, num_ids as usize)
-        .iter()
-        .map(|&id| {
-            let id = Id::from(id as usize);
-            if best.find_best_cost(id) == usize::MAX {
-                "#f".to_string()
-            } else {
-                usize::from(build_best(egraph, &best, &mut expr, &mut seen, id)).to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    let nodes = expr
-        .as_ref()
-        .iter()
-        .map(batch_node_string)
-        .collect::<Vec<_>>()
-        .join(" ");
-    let output = format!("(({}) #({}))", roots, nodes);
-    let output = CString::new(output).unwrap();
-    CString::into_raw(output)
+    let graph = &context.runner.egraph;
+    let best = Extractor::new(graph, PlatformCost::new(graph, &context.costs));
+    let indices = slice::from_raw_parts_mut(indices, graph.nodes().len());
+    for class in graph.classes() {
+        // One-based index within the class; zero means no finite implementation.
+        indices[usize::from(class.id)] = if best.find_best_cost(class.id) == usize::MAX {
+            0
+        } else {
+            let node = best.find_best_node(class.id);
+            class.nodes.iter().position(|n| n == node).unwrap() as u32 + 1
+        };
+    }
 }

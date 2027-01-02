@@ -17,7 +17,8 @@
          egraph_get_eclasses
          egraph_get_eclass
          egraph_get_cost
-         egraph_extract_best_batch
+         egraph_best_nodes
+         egraph_get_node
          egraph_is_unsound_detected
          egraph_get_proof
          (struct-out iteration-data)
@@ -216,30 +217,33 @@
  (_fun [e : _egraph-pointer] [v : _u32vector = (make-u32vector (egraph_size e))] -> _void -> v))
 
 ;; egraph -> id -> u32 -> (or symbol? number? (cons symbol u32vector))
-;; UNSAFE: `v` must be large enough to contain the child ids
+(define empty-u32vec (make-u32vector 0))
+
 (define-eggmath egraph_get_node
                 (_fun [e : _egraph-pointer]
                       [id : _uint32]
                       [idx : _uint32]
-                      [v : _u32vector]
+                      [v
+                       :
+                       _u32vector
+                       =
+                       (let ([n (egraph_enode_size e id idx)])
+                         (if (zero? n)
+                             empty-u32vec
+                             (make-u32vector n)))]
                       ->
                       [f : _rust/string]
                       ->
                       (if (zero? (u32vector-length v))
                           (or (string->number f) (string->symbol f))
                           (cons (string->symbol f) v))))
-; u32vector
-(define empty-u32vec (make-u32vector 0))
 
 ; egraph -> id -> (vectorof (or symbol? number? (cons symbol u32vector)))
 (define (egraph_get_eclass egg-ptr id)
   (define n (egraph_eclass_size egg-ptr id))
   (for/vector #:length n
               ([i (in-range n)])
-    (define node-size (egraph_enode_size egg-ptr id i))
-    (if (zero? node-size)
-        (egraph_get_node egg-ptr id i empty-u32vec)
-        (egraph_get_node egg-ptr id i (make-u32vector node-size)))))
+    (egraph_get_node egg-ptr id i)))
 
 ;; egraph -> id -> id
 (define-eggmath egraph_find (_fun _egraph-pointer _uint -> _uint))
@@ -262,6 +266,11 @@
                       ->
                       _uint))
 
-(define-eggmath
- egraph_extract_best_batch
- (_fun _egraph-pointer [ids : _u32vector] [_uint = (u32vector-length ids)] -> _rust/datum))
+(define-eggmath egraph_id_limit (_fun _egraph-pointer -> _uint))
+(define-eggmath egraph_best_nodes
+                (_fun [e : _egraph-pointer]
+                      [indices : _u32vector = (make-u32vector (egraph_id_limit e) 0)]
+                      ->
+                      _void
+                      ->
+                      indices))

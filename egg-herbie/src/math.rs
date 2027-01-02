@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::str::FromStr;
 
 pub type Constant = num_rational::BigRational;
-pub type RecExpr = egg::RecExpr<Math>;
 pub type Pattern = egg::Pattern<Math>;
 pub type EGraph = egg::EGraph<Math, ConstantFold>;
 pub type Rewrite = egg::Rewrite<Math, ConstantFold>;
