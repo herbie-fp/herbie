@@ -195,14 +195,10 @@
 (define (atab-filter-patches atab evaluate)
   (define curves (vector-copy (alt-table-point-idx->alts atab)))
   (define (score! i patch cost err)
-    (define curve (vector-ref curves i))
-    (unless (for/or ([pt (in-list curve)])
-              (and (<= (pareto-point-error pt) err)
-                   (<= (pareto-point-cost pt) cost)
-                   (or (< (pareto-point-error pt) err) (< (pareto-point-cost pt) cost))))
-      (define pt (pareto-point cost err (list patch)))
-      (vector-set! curves i (pareto-union (list pt) curve))))
+    (vector-set! curves i (pareto-add (vector-ref curves i) patch cost err)))
   (evaluate (alt-table-pcontext atab) score!)
+  ;; Only membership survives screening. Exact costs after reconstruction can
+  ;; put a survivor on a point's frontier even if we discarded its error there.
   (define live
     (for*/hasheq ([curve (in-vector curves)]
                   [pt (in-list curve)]
@@ -212,11 +208,7 @@
 
 (define (atab-eval-altns atab block altns)
   (define vs (map alt-expr altns))
-  ;; The existing frontier may dominate every patch.
-  (define errss
-    (if (null? vs)
-        '()
-        (block-errors block vs (alt-table-pcontext atab))))
+  (define errss (block-errors block vs (alt-table-pcontext atab)))
   (define costs (map (alt-block-costs block) vs))
   (values errss costs))
 
@@ -257,9 +249,8 @@
                    ([pcurve (in-vector point-idx->alts)]
                     [err (in-flvector errs)])
          (cond
-           [(<= err max-valid-bits) ; Only include points if they are valid
-            (define ppt (pareto-point cost err (list altn)))
-            (pareto-union (list ppt) pcurve #:combine append)]
+           ; Only include points if they are valid
+           [(<= err max-valid-bits) (pareto-add pcurve altn cost err)]
            [else pcurve])))
 
      (alt-table point-idx->alts*

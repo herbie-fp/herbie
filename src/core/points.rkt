@@ -72,9 +72,9 @@
   (generate-errors fn pcontext (context-repr ctx) num-exprs))
 
 (define (block-errors block vs pcontext)
-  (define fn (compile-block block vs))
-  (define num-exprs (length vs))
-  (generate-errors fn pcontext (block-repr-of (first vs)) num-exprs))
+  (match vs
+    ['() '()]
+    [(cons v _) (generate-errors (compile-block block vs) pcontext (block-repr-of v) (length vs))]))
 
 (define (block-eval block vs pcontext)
   (define fn (compile-block block vs))

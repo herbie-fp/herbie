@@ -1,6 +1,7 @@
 #lang racket
 
 (provide (struct-out pareto-point)
+         pareto-add
          pareto-map
          pareto-union
          pareto-combine)
@@ -31,6 +32,17 @@
 (define (pareto-map f curve)
   (for/list ([ppt (in-list curve)])
     (struct-copy pareto-point ppt [data (f (pareto-point-data ppt))])))
+
+;; Skip allocation for strictly dominated candidates. Exact ties keep both data.
+(define (pareto-add curve data cost err)
+  (define dominated?
+    (for/or ([pt (in-list curve)])
+      (and (<= (pareto-point-error pt) err)
+           (<= (pareto-point-cost pt) cost)
+           (or (< (pareto-point-error pt) err) (< (pareto-point-cost pt) cost)))))
+  (if dominated?
+      curve
+      (pareto-union (list (pareto-point cost err (list data))) curve)))
 
 ;; Takes two lists of `pareto-point` structs that are Pareto-optimal
 ;; and returns the Pareto-optimal subset of their union.
@@ -129,9 +141,6 @@
             (list* cost err altns))
           <
           #:key first))
-
-  (define (pareto-add curve d c e)
-    (pareto-union (list (pareto-point c e (list d))) curve))
 
   (check-equal? (from-pareto (make-pareto '((1 5 a) (2 3 b) (5 1 a b)))) '((1 5 a) (2 3 b) (5 1 a b)))
   (check-equal? (from-pareto (pareto-add (make-pareto '()) 'a 1 5)) '((1 5 a)))
