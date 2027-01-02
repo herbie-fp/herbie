@@ -142,7 +142,7 @@
     [_ #f]))
 
 ;; Converts a patch to full alt with valid history
-(define (reconstruct! starting-alts new-alts)
+(define (reconstruct! table starting-alts new-alts)
   (timeline-event! 'reconstruct)
 
   (define (group-equivalent-alts alts)
@@ -234,20 +234,51 @@
   (timeline-push! 'count (length new-alts) (length new-alts*))
   (define grouped-alts (group-by get-starting-expr new-alts*))
 
+  ;; Keep patches paired with their originals, in reconstruction order.
+  (define candidates
+    (for*/list ([start-alts (in-list grouped-alts)]
+                [can-refer (in-value (compute-referrers parents
+                                                        (get-starting-expr (car start-alts))))]
+                [altn (in-list start-alts)]
+                [full-altn (in-list starting-alts)]
+                #:when (hash-has-key? can-refer (val-idx (alt-expr full-altn))))
+      (cons altn full-altn)))
+
+  ;; Build only the last expression of each patch in a disposable block.
+  ;; Pairs for the same patch are contiguous, so grouping preserves order.
+  (define (build batch)
+    (define scratch (block-empty (*context*)))
+    (define import (block-copy-only! scratch block))
+    (define (copy idx)
+      (val-idx (import (val block idx))))
+    (define vs
+      (for*/list ([group (in-list (group-by car batch eq?))]
+                  [patch (in-value (caar group))]
+                  [start (in-value (get-starting-expr patch))]
+                  [refs (in-value (compute-referrers parents start))]
+                  [replace (in-value
+                            (block-substitution block start (alt-expr patch) refs scratch copy))]
+                  [key (in-list group)])
+        (replace (alt-expr (cdr key)))))
+    (values scratch vs))
+
+  (timeline-event! 'eval)
+  (define live
+    (if (flag-set? 'dump 'intermediates)
+        candidates
+        (atab-filter-patches table candidates build)))
+  (timeline-push! 'count (length candidates) (length live))
   (remove-duplicates
-   (for*/list ([start-alts (in-list grouped-alts)]
-               [can-refer (in-value (compute-referrers parents (get-starting-expr (car start-alts))))]
-               [altn (in-list start-alts)]
-               [full-altn (in-list starting-alts)]
-               #:when (hash-has-key? can-refer (val-idx (alt-expr full-altn))))
-     (reconstruct-alt altn full-altn can-refer))
+   (for*/list ([group (in-list (group-by (compose get-starting-expr car) live))]
+               [refs (in-value (compute-referrers parents (get-starting-expr (caar group))))]
+               [key (in-list group)])
+     (reconstruct-alt (car key) (cdr key) refs))
    #:key (compose val-idx alt-expr)))
 
 ;; Finish iteration
 (define (finalize-iter! table picked-alts patched spec-block)
   (when (flag-set? 'dump 'intermediates)
     (dump-intermediates! (*global-block*) patched spec-block))
-  (timeline-event! 'eval)
   (define orig-all-alts (atab-active-alts table))
   (define orig-fresh-alts (atab-not-done-alts table))
   (define orig-done-alts (set-subtract orig-all-alts (atab-not-done-alts table)))
@@ -298,7 +329,7 @@
   (define vs* (block-reachable (*global-block*) vs))
 
   (define results (generate-candidates (*global-block*) vs* global-spec-block spec-reducer))
-  (define patched (reconstruct! pending-alts results))
+  (define patched (reconstruct! table* pending-alts results))
   (finalize-iter! table* pending-alts patched global-spec-block))
 
 (define (make-regime! block alts initial-v spec-block)

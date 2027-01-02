@@ -15,6 +15,8 @@
                        (atab-active-alts (alt-table? . -> . (listof alt?)))
                        (atab-all-alts (alt-table? . -> . (listof alt?)))
                        (atab-not-done-alts (alt-table? . -> . (listof alt?)))
+                       (atab-filter-patches
+                        (alt-table? list? (list? . -> . (values block? (listof val?))) . -> . list?))
                        (atab-eval-altns (alt-table? block? (listof alt?) . -> . (values any/c any/c)))
                        (atab-add-altns (alt-table? (listof alt?) any/c any/c . -> . alt-table?))
                        (atab-set-picked (alt-table? (listof alt?) . -> . alt-table?))
@@ -190,9 +192,40 @@
                [alt->done? (hash-remove* alt->done? altns)]
                [alt->cost (hash-remove* alt->cost altns)]))
 
+;; Screen patches in bounded blocks. Only retain patch keys across batches,
+;; including every tie: set cover needs the complete frontier at each point.
+(define (atab-filter-patches atab patches build)
+  (define batch-size 4096)
+  (cond
+    ;; If everything fits in one batch, skip the extra evaluation.
+    [(<= (length patches) batch-size) patches]
+    [else
+     (define curves (vector-copy (alt-table-point-idx->alts atab)))
+     (for ([batch (in-slice batch-size (in-list patches))])
+       (define-values (block vs) (build batch))
+       (define costs (map (alt-block-costs block) vs))
+       (define errss (block-errors block vs (alt-table-pcontext atab)))
+       ;; Avoid allocating a Pareto point for the common strictly worse case.
+       (for ([patch (in-list batch)]
+             [cost (in-list costs)]
+             [errs (in-list errss)])
+         (for ([curve (in-vector curves)]
+               [err (in-flvector errs)]
+               [i (in-naturals)]
+               #:unless (for/or ([pt (in-list curve)])
+                          (and (< (pareto-point-error pt) err) (<= (pareto-point-cost pt) cost))))
+           (define pt (pareto-point cost err (list patch)))
+           (vector-set! curves i (pareto-union (list pt) curve)))))
+     (define live (invert-index curves))
+     (filter (lambda (patch) (hash-has-key? live patch)) patches)]))
+
 (define (atab-eval-altns atab block altns)
   (define vs (map alt-expr altns))
-  (define errss (block-errors block vs (alt-table-pcontext atab)))
+  ;; The existing frontier may dominate every patch.
+  (define errss
+    (if (null? vs)
+        '()
+        (block-errors block vs (alt-table-pcontext atab))))
   (define costs (map (alt-block-costs block) vs))
   (values errss costs))
 

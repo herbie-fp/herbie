@@ -13,6 +13,7 @@
          replace-expression
          block-replace-expression!
          block-replace-subexpr
+         block-substitution
          replace-vars)
 
 ;; Programs are just lisp lists plus atoms
@@ -89,22 +90,25 @@
 ;; Replace all occurrences of `from` with `to` in expression `expr`, returning a new val
 ;; Only recurses into impl parts, not specs
 (define (block-replace-subexpr block expr from to [can-refer #f])
+  ((block-substitution block from to can-refer block values) expr))
+
+;; Share a substitution across roots. `copy` maps unchanged subtrees and
+;; the replacement from source indices to destination indices.
+(define (block-substitution block from to can-refer dest copy)
   (define cache (make-hasheq))
   (define from-idx (val-idx from))
   (define (loop idx)
     (cond
-      [(< idx from-idx) idx]
-      [(= idx from-idx) (val-idx to)]
-      [(and can-refer (not (hash-has-key? can-refer idx))) idx]
+      [(< idx from-idx) (copy idx)]
+      [(= idx from-idx) (copy (val-idx to))]
+      [(and can-refer (not (hash-has-key? can-refer idx))) (copy idx)]
       [else
        (hash-ref! cache
                   idx
                   (lambda ()
-                    ;; Work directly on indices. Hash-consing returns the original
-                    ;; index when no implementation child changed.
                     (define node (unsafe-block-ref block idx))
-                    (unsafe-block-push! block (expr-recurse node loop))))]))
-  (val block (loop (val-idx expr))))
+                    (unsafe-block-push! dest (expr-recurse node loop))))]))
+  (lambda (expr) (val dest (loop (val-idx expr)))))
 
 (module+ test
   (require rackunit)
