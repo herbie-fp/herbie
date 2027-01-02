@@ -152,12 +152,10 @@
   ;; for the same class. Keep the markers only for those root classes.
   (define roots (map (curry egraph_find ptr) root-ids))
   (define requested (make-hasheqv))
-  (when root-reprs
-    (for ([id (in-list roots)]
-          [repr (in-list root-reprs)])
-      (hash-update! requested id (lambda (rs) (cons repr rs)) '())))
   (define lower-roots (make-hasheqv))
-  (for ([id (in-list roots)])
+  (for ([id (in-list roots)]
+        [repr (in-list root-reprs)])
+    (hash-update! requested id (lambda (rs) (cons repr rs)) '())
     (hash-set! lower-roots id (make-hash)))
 
   (define classes (make-hash))
@@ -194,15 +192,17 @@
         (hash-set! (hash-ref lower-roots id) repr marker))
       (for ([leaf (in-list (reverse (cdr entry)))])
         (set! pending (cons (list repr leaf marker children) pending)))))
-  (for ([entry (in-list (reverse pending))])
+  (values (map (curry hash-ref lower-roots) roots) (reverse pending)))
+
+(define (seed-typed-leaves! ptr leaves)
+  (for ([entry (in-list leaves)])
     (match-define (list repr leaf marker children) entry)
     (define op
       (if (number? leaf)
           (typed-constant-op repr)
           (typed-variable-op repr)))
     (define leaf-id (egraph_add_node ptr (~s op) children))
-    (egraph_union ptr marker leaf-id))
-  (map (curry hash-ref lower-roots) roots))
+    (egraph_union ptr marker leaf-id)))
 
 ;; runs rules on an egraph (optional iteration limit)
 (define (egraph-run ptr ffi-rules node-limit iter-limit scheduler)
@@ -578,7 +578,9 @@
     (define iteration-data
       (match step
         ['lower
-         (set! lower-roots (seed-do-lower-eclasses! egg-graph ctx root-ids root-reprs))
+         (define-values (markers leaves) (seed-do-lower-eclasses! egg-graph ctx root-ids root-reprs))
+         (seed-typed-leaves! egg-graph leaves)
+         (set! lower-roots markers)
          (define rules (convert-rules (platform-do-lowering-rules)))
          (egraph-run-rules egg-graph rules #:iter-limit 1 #:scheduler 'simple)]
         ['unsound
@@ -654,22 +656,25 @@
   (test-case "do-lower terms produce implementations"
     (define ctx (context '(x) <binary64> (list <binary64>)))
     (define-values (block vs) (progs->block (list '(+ x 1)) #:ctx ctx))
-    (define runner (make-egraph block vs '(lower) ctx))
-    (define vals (egraph-best runner block (list <binary64>)))
+    (define reprs (list <binary64>))
+    (define runner (make-egraph block vs '(lower) ctx #:root-reprs reprs))
+    (define vals (egraph-best runner block reprs))
     (check-equal? (car ((block-exprs block) (first (first vals)))) '+.f64))
 
   (test-case "do-lower terms handle nullary implementations"
     (define ctx (context '() <binary64> '()))
     (define-values (block vs) (progs->block (list '(PI)) #:ctx ctx))
-    (define runner (make-egraph block vs '(lower) ctx))
-    (define vals (egraph-best runner block (list <binary64>)))
+    (define reprs (list <binary64>))
+    (define runner (make-egraph block vs '(lower) ctx #:root-reprs reprs))
+    (define vals (egraph-best runner block reprs))
     (check-equal? ((block-exprs block) (first (first vals))) '(PI.f64)))
 
   (test-case "do-lower terms use typed leaf rules"
     (define ctx (context '(x) <binary64> (list <binary64>)))
     (define-values (block vs) (progs->block (list 'x 1) #:ctx ctx))
-    (define runner (make-egraph block vs '(lower) ctx))
-    (define vals (egraph-best runner block (list <binary64> <binary64>)))
+    (define reprs (list <binary64> <binary64>))
+    (define runner (make-egraph block vs '(lower) ctx #:root-reprs reprs))
+    (define vals (egraph-best runner block reprs))
     (check-equal? (val-def (first (first vals))) 'x)
     (check-equal? (val-def (first (second vals))) (literal 1 'binary64)))
 
@@ -678,8 +683,9 @@
     (define mat (make-array-representation vec vec vec))
     (define ctx (context '(x) mat (list mat)))
     (define-values (block vs) (progs->block (list 'x) #:ctx ctx))
-    (define runner (make-egraph block vs '(lower) ctx))
-    (define vals (egraph-best runner block (list mat)))
+    (define reprs (list mat))
+    (define runner (make-egraph block vs '(lower) ctx #:root-reprs reprs))
+    (define vals (egraph-best runner block reprs))
     (check-equal? (val-def (first (first vals))) 'x))
 
   (test-case "do-lower preserves mixed-precision root representations"
